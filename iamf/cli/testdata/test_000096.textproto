@@ -84,7 +84,7 @@ mix_presentation_metadata {
       audio_element_id: 300
       localized_element_annotations: ["test_sub_mix_0_audio_element_0"]
       rendering_config {
-        headphones_rendering_mode: HEADPHONES_RENDERING_MODE_BINAURAL
+        headphones_rendering_mode: HEADPHONES_RENDERING_MODE_BINAURAL_WORLD_LOCKED
       }
       element_mix_gain {
         param_definition {
@@ -116,7 +116,7 @@ mix_presentation_metadata {
       loudness {
         info_type_bit_masks: []
         integrated_loudness: -2834
-        digital_peak: 0
+        digital_peak: 55
       }
     }
     layouts {
@@ -128,8 +128,8 @@ mix_presentation_metadata {
       }
       loudness {
         info_type_bit_masks: []
-        integrated_loudness: -32768  # Loudness value should be ignored.
-        digital_peak: -32768  # Loudness value should be ignored.
+        integrated_loudness: -3237
+        digital_peak: -127
       }
     }
   }

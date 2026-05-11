@@ -13,7 +13,6 @@
 #define OBU_AUDIO_ELEMENT_H_
 
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -21,12 +20,16 @@
 #include "absl/log/absl_check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/write_bit_buffer.h"
-#include "iamf/obu/demixing_param_definition.h"
+#include "iamf/obu/ambisonics_config.h"
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/extended_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -109,7 +112,20 @@ struct ChannelAudioLayerConfig {
         11,  // Top surround subset (TpSiL/TpSiR) of 9.1.6.
     kExpandedLayoutTop6Ch =
         12,  // Top six channels (TpFL/TpFR/TpSiL/TpSiR/TpBL/TpBR) of 9.1.6.
-    kExpandedLayoutReserved13 = 13,
+    kExpandedLayout10_2_9_3 =
+        13,  // 10.2.9.3, Sound System H (9+10+3) [ITU-2051-3].
+    kExpandedLayoutLfePair = 14,  // LFE pairs (LFE1/LFE2) of 10.2.9.3.
+    kExpandedLayoutBottom3Ch =
+        15,  // Bottom three channels (BtFL/BtFC/BtFR) of 10.2.9.3.
+    kExpandedLayout7_1_5_4Ch =
+        16,  // 7.1.5.4, which is 7.1.4 with additional top (TpC) and bottom
+             // channels (BtFL, BtFR, BtBL, BtBR).
+    kExpandedLayoutBottom4Ch =
+        17,  // Bottom four channels (BtFL/BtFR/BtBL/BtBR) of 7.1.5.4.
+    kExpandedLayoutTop1Ch = 18,  // Top channel (TpC) of 7.1.5.4.
+    kExpandedLayoutTop5Ch =
+        19,  // Top five channel (Ltf/Rtf/Ltb/Rtb/TpC) of 7.1.5.4.
+    kExpandedLayoutReserved20 = 20,
     kExpandedLayoutReserved255 = 255,
   };
 
@@ -178,84 +194,49 @@ struct ScalableChannelLayoutConfig {
   std::vector<ChannelAudioLayerConfig> channel_audio_layer_configs;
 };
 
-/*!\brief Configuration for mono-coded Ambisonics. */
-struct AmbisonicsMonoConfig {
-  // RFC 8486 reserves 255 to signal an inactive ACN (ambisonics channel
-  // number).
-  static constexpr uint8_t kInactiveAmbisonicsChannelNumber = 255;
-
-  friend bool operator==(const AmbisonicsMonoConfig& lhs,
-                         const AmbisonicsMonoConfig& rhs) = default;
-
-  /*!\brief Validates the configuration.
-   *
-   * \param num_substreams_in_audio_element Number of substreams in the
-   *        corresponding OBU.
-   * \return `absl::OkStatus()` if successful. A specific status on failure.
-   */
-  absl::Status Validate(DecodedUleb128 num_substreams_in_audio_element) const;
-
-  uint8_t output_channel_count;  // (C).
-  uint8_t substream_count;       // (N).
-
-  // Vector of length (C).
-  std::vector<uint8_t> channel_mapping;
-};
-
-/*!\brief Configuration for projection-coded Ambisonics. */
-struct AmbisonicsProjectionConfig {
-  friend bool operator==(const AmbisonicsProjectionConfig& lhs,
-                         const AmbisonicsProjectionConfig& rhs) = default;
-
-  /*!\brief Validates the configuration.
-   *
-   * \param num_substreams_in_audio_element Number of substreams in the
-   *        corresponding OBU.
-   * \return `absl::OkStatus()` if successful. A specific status on failure.
-   */
-  absl::Status Validate(DecodedUleb128 num_substreams_in_audio_element) const;
-
-  uint8_t output_channel_count;     // (C).
-  uint8_t substream_count;          // (N).
-  uint8_t coupled_substream_count;  // (M).
-
-  // Vector of length (N + M) * C.
-  std::vector<int16_t> demixing_matrix;
-};
-
-/*!\brief Config to reconstruct an Audio Element OBU using Ambisonics layout.
+/*!\brief Configuration for object-based audio elements.
  *
- * The metadata required for combining the substreams identified here in order
- * to reconstruct an Ambisonics layout.
+ * Represents the `ObjectsConfig` as defined in section 3.6.5 of the IAMF
+ * specification.
  */
-struct AmbisonicsConfig {
-  /*!\brief A `DecodedUleb128` enum for the method of coding Ambisonics. */
-  enum AmbisonicsMode : DecodedUleb128 {
-    kAmbisonicsModeMono = 0,
-    kAmbisonicsModeProjection = 1,
-    kAmbisonicsModeReservedStart = 2,
-    kAmbisonicsModeReservedEnd = std::numeric_limits<DecodedUleb128>::max(),
-  };
-  friend bool operator==(const AmbisonicsConfig& lhs,
-                         const AmbisonicsConfig& rhs) = default;
-
-  /*!\brief Gets the next valid number of output channels.
+class ObjectsConfig {
+ public:
+  /*!\brief Creates an `ObjectsConfig` from the given parameters.
    *
-   * \param requested_output_channel_count Requested number of channels.
-   * \param next_valid_output_channel_count Minimum valid `output_channel_count`
-   *        that has at least the required number of channels.
-   * \return `absl::OkStatus()` if successful. `kIamfInvalid` argument if
-   *         the input is too large.
+   * \param num_objects Number of objects.
+   * \param objects_config_extension_bytes Objects config extension bytes.
+   *
+   * \return `ObjectsConfig` on  success. A specific status on failure.
    */
-  static absl::Status GetNextValidOutputChannelCount(
-      uint8_t requested_output_channel_count,
-      uint8_t& next_valid_output_channel_count);
+  static absl::StatusOr<ObjectsConfig> Create(
+      uint8_t num_objects,
+      absl::Span<const uint8_t> objects_config_extension_bytes);
 
-  AmbisonicsMode ambisonics_mode;  // Serialized to a ULEB128.
+  /*!\brief Creates an `ObjectsConfig` from a buffer.
+   *
+   * \param rb Buffer to read from.
+   *
+   * \return `ObjectsConfig` on success. A specific status on failure.
+   */
+  static absl::StatusOr<ObjectsConfig> CreateFromBuffer(ReadBitBuffer& rb);
 
-  // The active field depends on `ambisonics_mode`.
-  std::variant<AmbisonicsMonoConfig, AmbisonicsProjectionConfig>
-      ambisonics_config;
+  friend bool operator==(const ObjectsConfig& lhs,
+                         const ObjectsConfig& rhs) = default;
+
+  uint8_t GetNumObjects() const;
+
+  absl::Span<const uint8_t> GetObjectsConfigExtensionBytesView() const;
+
+ private:
+  // Private constructor. Use `Create` or `CreateFromBuffer` instead.
+  ObjectsConfig(uint8_t num_objects,
+                std::vector<uint8_t> objects_config_extension_bytes);
+
+  // Invariant: always holds a value which is well-defined in the IAMF
+  // specification. I.e. 1 for singular objects or 2 for coupled objects.
+  uint8_t num_objects_;  // 8 bits.
+
+  std::vector<uint8_t> objects_config_extension_bytes_;
 };
 
 struct ExtensionConfig {
@@ -269,14 +250,8 @@ struct ExtensionConfig {
 
 /*!\brief Audio Element OBU.
  *
- * After constructing, the following MUST be called and return successfully.
- * 1. `InitializeAudioSubstreams()` and `InitializeParams()`.
- * 2. Exactly one of [
- *      `InitializeScalableChannelLayout()`,
- *      `InitializeAmbisonicsMono()`,
- *      `InitializeAmbisonicsProjection()`,
- *      `InitializeExtensionConfig()`
- *    ].
+ * Create the audio element, and optionally initialize the parameters.
+ * 1. `InitializeParams()`.
  *
  * This class has stricter limits than the specification:
  *   - Maximum number parameters is limited to `kMaxNumParameters`.
@@ -290,26 +265,99 @@ class AudioElementObu : public ObuBase {
   enum AudioElementType : uint8_t {
     kAudioElementChannelBased = 0,
     kAudioElementSceneBased = 1,
-    // Values in the range of [2 - 7] are reserved.
-    kAudioElementBeginReserved = 2,
+    kAudioElementObjectBased = 2,
+    // Values in the range of [3 - 7] are reserved.
+    kAudioElementBeginReserved = 3,
     kAudioElementEndReserved = 7,
   };
 
   typedef std::variant<ScalableChannelLayoutConfig, AmbisonicsConfig,
-                       ExtensionConfig>
+                       ObjectsConfig, ExtensionConfig>
       AudioElementConfig;
 
-  /*!\brief Constructor.
+  /*!brief Creates a `AudioElementObu` for a scalable channel layout.
    *
    * \param header `ObuHeader` of the OBU.
-   * \param audio_element_id `audio_element_id` in the OBU.
-   * \param audio_element_type Type of the OBU.
-   * \param reserved Reserved bits of the OBU.
-   * \param codec_config_id ID of the associated Codec Config OBU.
+   * \param audio_element_id ID of the audio element.
+   * \param reserved Reserved field.
+   * \param codec_config_id ID of the associated codec config.
+   * \param audio_substream_ids IDs of the substreams in the audio element.
+   * \param scalable_channel_layout_config Configuration of the audio element.
+   * \return `AudioElementObu` on success. A specific status on failure.
    */
-  AudioElementObu(const ObuHeader& header, DecodedUleb128 audio_element_id,
-                  AudioElementType audio_element_type, uint8_t reserved,
-                  DecodedUleb128 codec_config_id);
+  static absl::StatusOr<AudioElementObu> CreateForScalableChannelLayout(
+      const ObuHeader& header, DecodedUleb128 audio_element_id,
+      uint8_t reserved, DecodedUleb128 codec_config_id,
+      absl::Span<const DecodedUleb128> audio_substream_ids,
+      const ScalableChannelLayoutConfig& scalable_channel_layout_config);
+
+  /*!brief Creates a `AudioElementObu` for a mono Ambisonics layout.
+   *
+   * \param header `ObuHeader` of the OBU.
+   * \param audio_element_id ID of the audio element.
+   * \param reserved Reserved field.
+   * \param codec_config_id ID of the associated codec config.
+   * \param audio_substream_ids IDs of the substreams in the audio element.
+   * \param channel_mapping Channel mapping of the audio element.
+   * \return `AudioElementObu` on success. A specific status on failure.
+   */
+  static absl::StatusOr<AudioElementObu> CreateForMonoAmbisonics(
+      const ObuHeader& header, DecodedUleb128 audio_element_id,
+      uint8_t reserved, DecodedUleb128 codec_config_id,
+      absl::Span<const DecodedUleb128> audio_substream_ids,
+      absl::Span<const uint8_t> channel_mapping);
+
+  /*!brief Creates a `AudioElementObu` for a projection Ambisonics layout.
+   *
+   * \param header `ObuHeader` of the OBU.
+   * \param audio_element_id ID of the audio element.
+   * \param reserved Reserved field.
+   * \param codec_config_id ID of the associated codec config.
+   * \param audio_substream_ids IDs of the substreams in the audio element.
+   * \param output_channel_count Number of output channels.
+   * \param coupled_substream_count Number of coupled substreams.
+   * \param demixing_matrix Demixing matrix of the audio element.
+   * \return `AudioElementObu` on success. A specific status on failure.
+   */
+  static absl::StatusOr<AudioElementObu> CreateForProjectionAmbisonics(
+      const ObuHeader& header, DecodedUleb128 audio_element_id,
+      uint8_t reserved, DecodedUleb128 codec_config_id,
+      absl::Span<const DecodedUleb128> audio_substream_ids,
+      uint8_t output_channel_count, uint8_t coupled_substream_count,
+      absl::Span<const int16_t> demixing_matrix);
+
+  /*!brief Creates a `AudioElementObu` for objects.
+   *
+   * \param header `ObuHeader` of the OBU.
+   * \param audio_element_id ID of the audio element.
+   * \param reserved Reserved field.
+   * \param codec_config_id ID of the associated codec config.
+   * \param audio_substream_id IDs of the substream in the audio element.
+   * \param objects_config Configuration of the audio element.
+   * \return `AudioElementObu` on success. A specific status on failure.
+   */
+  static absl::StatusOr<AudioElementObu> CreateForObjects(
+      const ObuHeader& header, DecodedUleb128 audio_element_id,
+      uint8_t reserved, DecodedUleb128 codec_config_id,
+      DecodedUleb128 audio_substream_id, const ObjectsConfig& objects_config);
+
+  /*!brief Creates a `AudioElementObu` for an extension.
+   *
+   * \param header `ObuHeader` of the OBU.
+   * \param audio_element_id ID of the audio element.
+   * \param reserved Reserved field.
+   * \param codec_config_id ID of the associated codec config.
+   * \param audio_substream_ids IDs of the substreams in the audio element.
+   * \param audio_element_config_bytes Audio element config bytes of the audio
+   *        element.
+   * \return `AudioElementObu` on success. A specific status on failure.
+   */
+  static absl::StatusOr<AudioElementObu> CreateForExtension(
+      const ObuHeader& header, DecodedUleb128 audio_element_id,
+      AudioElementType audio_element_type, uint8_t reserved,
+      DecodedUleb128 codec_config_id,
+      absl::Span<const DecodedUleb128> audio_substream_ids,
+      absl::Span<const uint8_t> audio_element_config_bytes);
 
   /*!\brief Creates a `AudioElementObu` from a `ReadBitBuffer`.
    *
@@ -338,66 +386,11 @@ class AudioElementObu : public ObuBase {
   friend bool operator==(const AudioElementObu& lhs,
                          const AudioElementObu& rhs) = default;
 
-  /*!\brief Initializes the `audio_substream_ids_` vector.
-   *
-   * \param num_substreams Number of substreams.
-   * \return `absl::OkStatus()` if successful. A specific status on failure.
-   */
-  void InitializeAudioSubstreams(uint32_t num_substreams);
-
   /*!\brief Initializes the `audio_element_params_` vector.
    *
    * \param num_parameters Number of parameters.
    */
   void InitializeParams(uint32_t num_parameters);
-
-  /*!\brief Initializes a channel-based Audio Element OBU.
-   *
-   * Must be called after `audio_element_type_` is initialized to
-   * `kAudioElementChannelBased`.
-   *
-   * \param num_layers Number of layers in the `ScalableChannelLayoutConfig`.
-   * \param reserved Reserved bits of the `ScalableChannelLayoutConfig`.
-   * \return `absl::OkStatus()` if successful. A specific status on failure.
-   */
-  absl::Status InitializeScalableChannelLayout(uint32_t num_layers,
-                                               uint32_t reserved);
-
-  /*!\brief Initializes an Ambisonics Mono Audio Element OBU.
-   *
-   * Must be called if and only if
-   * `audio_element_type_` == `kAudioElementSceneBased` and
-   * `ambisonics_mode` == `kAmbisonicsModeMono`.
-   *
-   * \param output_channel_count Number of output channels.
-   * \param substream_count Number of substreams.
-   * \return `absl::OkStatus()` if successful. A specific status on failure.
-   */
-  absl::Status InitializeAmbisonicsMono(uint32_t output_channel_count,
-                                        uint32_t substream_count);
-
-  /*!\brief Initializes an Ambisonics Projection Audio Element OBU.
-   *
-   * Must be called if and only if
-   * `audio_element_type_` == `kAudioElementSceneBased` and
-   * `ambisonics_mode` == `kAmbisonicsModeProjection`.
-   *
-   * \param output_channel_count Number of output channels.
-   * \param substream_count Number of substreams.
-   * \param coupled_substream_count Number of coupled substreams.
-   * \return `absl::OkStatus()` if successful. A specific status on failure.
-   */
-  absl::Status InitializeAmbisonicsProjection(uint32_t output_channel_count,
-                                              uint32_t substream_count,
-                                              uint32_t coupled_substream_count);
-
-  /*!\brief Initializes an extended type of Audio Element OBU.
-   *
-   * For future use when new `audio_element_type_` values are defined. Must be
-   * called if and only if `audio_element_type_` is in the range of
-   * [`kAudioElementBeginReserved`, `kAudioElementEndReserved`].
-   */
-  void InitializeExtensionConfig();
 
   /*!\brief Prints logging information about the OBU.*/
   void PrintObu() const override;
@@ -456,9 +449,25 @@ class AudioElementObu : public ObuBase {
   // Used only by the factory create function.
   explicit AudioElementObu(const ObuHeader& header)
       : ObuBase(header, kObuIaAudioElement),
-        audio_element_id_(DecodedUleb128()),
+        audio_element_id_(0),
         audio_element_type_(kAudioElementBeginReserved),
-        codec_config_id_(DecodedUleb128()) {}
+        codec_config_id_(0) {}
+
+  /*!\brief Constructor.
+   *
+   * \param header `ObuHeader` of the OBU.
+   * \param audio_element_id ID of the audio element.
+   * \param audio_element_type Type of the audio element.
+   * \param reserved Reserved field.
+   * \param codec_config_id ID of the associated codec config.
+   * \param audio_substream_ids IDs of the substreams in the audio element.
+   * \param config Configuration of the audio element.
+   */
+  AudioElementObu(const ObuHeader& header, DecodedUleb128 audio_element_id,
+                  AudioElementType audio_element_type, uint8_t reserved,
+                  DecodedUleb128 codec_config_id,
+                  absl::Span<const DecodedUleb128> audio_substream_ids,
+                  const AudioElementConfig& config);
 
   /*!\brief Writes the OBU payload to the buffer.
    *

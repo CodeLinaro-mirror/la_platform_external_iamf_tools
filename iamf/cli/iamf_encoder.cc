@@ -30,11 +30,11 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_decoder.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/cli_util.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
 #include "iamf/cli/loudness_calculator_factory_base.h"
 #include "iamf/cli/obu_sequencer_base.h"
@@ -52,6 +52,7 @@
 #include "iamf/cli/proto_conversion/proto_to_obu/audio_frame_generator.h"
 #include "iamf/cli/proto_conversion/proto_to_obu/codec_config_generator.h"
 #include "iamf/cli/proto_conversion/proto_to_obu/ia_sequence_header_generator.h"
+#include "iamf/cli/proto_conversion/proto_to_obu/metadata_obu_generator.h"
 #include "iamf/cli/proto_conversion/proto_to_obu/mix_presentation_generator.h"
 #include "iamf/cli/proto_conversion/proto_to_obu/parameter_block_generator.h"
 #include "iamf/cli/proto_conversion/proto_utils.h"
@@ -62,10 +63,9 @@
 #include "iamf/common/utils/validation_utils.h"
 #include "iamf/include/iamf_tools/iamf_tools_encoder_api_types.h"
 #include "iamf/obu/arbitrary_obu.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
-#include "iamf/obu/mix_presentation.h"
-#include "iamf/obu/param_definition_variant.h"
+#include "iamf/obu/metadata_obu.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -76,8 +76,7 @@ using ::iamf_tools_cli_proto::ChannelLabelMessage;
 using ::iamf_tools_cli_proto::ParameterBlockObuMetadata;
 
 absl::Status InitAudioFrameDecoderForAllAudioElements(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
+    const DescriptorObus::AudioElementsById& audio_elements,
     AudioFrameDecoder& audio_frame_decoder) {
   for (const auto& [unused_audio_element_id, audio_element] : audio_elements) {
     if (audio_element.codec_config == nullptr) {
@@ -144,8 +143,8 @@ void ClearSamples(
     absl::flat_hash_map<DecodedUleb128, LabelSamplesMap>& samples) {
   // Clear cached samples for this iteration of data OBU generation.
   for (auto& [unused_audio_element_id, labeled_samples] : samples) {
-    for (auto& [unused_label, samples] : labeled_samples) {
-      samples.clear();
+    for (auto& [unused_label, samples_vector] : labeled_samples) {
+      samples_vector.clear();
     }
   }
 }
@@ -182,7 +181,7 @@ absl::Status PushTemporalUnitToObuSequencers(
 absl::Status FinalizeDescriptors(
     bool validate_user_loudness,
     RenderingMixPresentationFinalizer& mix_presentation_finalizer,
-    std::list<MixPresentationObu>& mix_presentation_obus,
+    DescriptorObus::MixPresentationObus& mix_presentation_obus,
     bool& mix_presentation_obus_finalized) {
   if (mix_presentation_obus_finalized) {
     // Skip finalizing twice, in case this is called multiple times.
@@ -207,11 +206,10 @@ absl::Status FinalizeDescriptors(
 // presentation OBUs, and sets the flag to indicate that the OBUs are finalized.
 absl::Status FinalizeObuSequencers(
     const IASequenceHeaderObu& ia_sequence_header_obu,
-    const absl::flat_hash_map<DecodedUleb128, CodecConfigObu>&
-        codec_config_obus,
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
-    const std::list<MixPresentationObu>& mix_presentation_obus,
+    const std::list<MetadataObu>& metadata_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
+    const DescriptorObus::AudioElementsById& audio_elements,
+    const DescriptorObus::MixPresentationObus& mix_presentation_obus,
     const std::list<ArbitraryObu>& descriptor_arbitrary_obus,
     std::vector<std::unique_ptr<ObuSequencerBase>>& obu_sequencers,
     ObuSequencerStreamingIamf& streaming_obu_sequencer,
@@ -225,11 +223,11 @@ absl::Status FinalizeObuSequencers(
   // Close all of the `ObuSequencer`s.
   for (auto& obu_sequencer : obu_sequencers) {
     RETURN_IF_NOT_OK(obu_sequencer->UpdateDescriptorObusAndClose(
-        ia_sequence_header_obu, codec_config_obus, audio_elements,
-        mix_presentation_obus, descriptor_arbitrary_obus));
+        ia_sequence_header_obu, metadata_obus, codec_config_obus,
+        audio_elements, mix_presentation_obus, descriptor_arbitrary_obus));
   }
   RETURN_IF_NOT_OK(streaming_obu_sequencer.UpdateDescriptorObusAndClose(
-      ia_sequence_header_obu, codec_config_obus, audio_elements,
+      ia_sequence_header_obu, metadata_obus, codec_config_obus, audio_elements,
       mix_presentation_obus, descriptor_arbitrary_obus));
 
   obu_sequencers_finalized = true;
@@ -265,11 +263,16 @@ absl::StatusOr<std::unique_ptr<IamfEncoder>> IamfEncoder::Create(
   RETURN_IF_NOT_OK(
       ValidateHasValue(ia_sequence_header_obu, "IA Sequence Header"));
 
+  // Metadata OBUs.
+  std::list<MetadataObu> metadata_obus;
+  MetadataObuGenerator metadata_obu_generator(
+      user_metadata.metadata_obu_metadata());
+  RETURN_IF_NOT_OK(metadata_obu_generator.Generate(metadata_obus));
+
   // Codec Config OBUs.
   // Held in a `unique_ptr`, so the underlying map can be moved without
   // invalidating pointers.
-  auto codec_config_obus =
-      std::make_unique<absl::flat_hash_map<DecodedUleb128, CodecConfigObu>>();
+  auto codec_config_obus = std::make_unique<DescriptorObus::CodecConfigsById>();
   CodecConfigGenerator codec_config_generator(
       user_metadata.codec_config_metadata());
   RETURN_IF_NOT_OK(codec_config_generator.Generate(*codec_config_obus));
@@ -277,8 +280,7 @@ absl::StatusOr<std::unique_ptr<IamfEncoder>> IamfEncoder::Create(
   // Audio Element OBUs.
   // Held in a `unique_ptr`, so the underlying map can be moved without
   // invalidating pointers.
-  auto audio_elements = std::make_unique<
-      absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>();
+  auto audio_elements = std::make_unique<DescriptorObus::AudioElementsById>();
   AudioElementGenerator audio_element_generator(
       user_metadata.audio_element_metadata());
   RETURN_IF_NOT_OK(
@@ -286,7 +288,7 @@ absl::StatusOr<std::unique_ptr<IamfEncoder>> IamfEncoder::Create(
 
   // Generate the majority of Mix Presentation OBUs - loudness will be
   // calculated after all temporal units have been pushed.
-  std::list<MixPresentationObu> mix_presentation_obus;
+  DescriptorObus::MixPresentationObus mix_presentation_obus;
   MixPresentationGenerator mix_presentation_generator(
       user_metadata.mix_presentation_metadata());
   RETURN_IF_NOT_OK(mix_presentation_generator.Generate(
@@ -361,11 +363,14 @@ absl::StatusOr<std::unique_ptr<IamfEncoder>> IamfEncoder::Create(
     return demixing_module.status();
   }
 
-  auto audio_frame_generator = std::make_unique<AudioFrameGenerator>(
+  auto audio_frame_generator = AudioFrameGenerator::Create(
       user_metadata.audio_frame_metadata(),
       user_metadata.codec_config_metadata(), *audio_elements, *demixing_module,
       **parameters_manager, *global_timing_module);
-  RETURN_IF_NOT_OK(audio_frame_generator->Initialize());
+  if (!audio_frame_generator.ok()) {
+    return audio_frame_generator.status();
+  }
+  ABSL_CHECK_NE(*audio_frame_generator, nullptr);
 
   // Initialize the audio frame decoder. It is needed to determine the recon
   // gain parameters and measure the loudness of the mixes.
@@ -390,24 +395,24 @@ absl::StatusOr<std::unique_ptr<IamfEncoder>> IamfEncoder::Create(
     // Sanitize the sequencers, because they are tagged as non-nullable.
     ABSL_CHECK_NE(obu_sequencer, nullptr);
     RETURN_IF_NOT_OK(obu_sequencer->PushDescriptorObus(
-        *ia_sequence_header_obu, *codec_config_obus, *audio_elements,
-        mix_presentation_obus, descriptor_arbitrary_obus));
+        *ia_sequence_header_obu, metadata_obus, *codec_config_obus,
+        *audio_elements, mix_presentation_obus, descriptor_arbitrary_obus));
   }
 
   RETURN_IF_NOT_OK(streaming_obu_sequencer.PushDescriptorObus(
-      *ia_sequence_header_obu, *codec_config_obus, *audio_elements,
-      mix_presentation_obus, descriptor_arbitrary_obus));
+      *ia_sequence_header_obu, metadata_obus, *codec_config_obus,
+      *audio_elements, mix_presentation_obus, descriptor_arbitrary_obus));
 
   // Construct the `IamfEncoder`. Move various OBUs, models, etc. into it.
   return absl::WrapUnique(new IamfEncoder(
       user_metadata.test_vector_metadata().validate_user_loudness(),
-      *std::move(ia_sequence_header_obu), std::move(codec_config_obus),
-      std::move(audio_elements), std::move(mix_presentation_obus),
-      std::move(descriptor_arbitrary_obus),
+      *std::move(ia_sequence_header_obu), std::move(metadata_obus),
+      std::move(codec_config_obus), std::move(audio_elements),
+      std::move(mix_presentation_obus), std::move(descriptor_arbitrary_obus),
       std::move(timestamp_to_arbitrary_obus),
       std::move(param_definition_variants),
       std::move(parameter_block_generator), std::move(*parameters_manager),
-      *demixing_module, std::move(audio_frame_generator),
+      *demixing_module, *std::move(audio_frame_generator),
       std::move(audio_frame_decoder), std::move(global_timing_module),
       std::move(*mix_presentation_finalizer), std::move(obu_sequencers),
       std::move(streaming_obu_sequencer)));
@@ -581,8 +586,9 @@ absl::Status IamfEncoder::OutputTemporalUnit(
         // The final extraneous OBUs have been pushed out. Take this opportunity
         // to finalize the sequencers.
         return FinalizeObuSequencers(
-            ia_sequence_header_obu_, *codec_config_obus_, *audio_elements_,
-            mix_presentation_obus_, descriptor_arbitrary_obus_, obu_sequencers_,
+            ia_sequence_header_obu_, metadata_obus_, *codec_config_obus_,
+            *audio_elements_, mix_presentation_obus_,
+            descriptor_arbitrary_obus_, obu_sequencers_,
             streaming_obu_sequencer_, sequencers_finalized_);
       }
     }
@@ -662,10 +668,10 @@ absl::Status IamfEncoder::OutputTemporalUnit(
   RETURN_IF_NOT_OK(FinalizeDescriptors(
       validate_user_loudness_, mix_presentation_finalizer_,
       mix_presentation_obus_, mix_presentation_obus_finalized_));
-  return FinalizeObuSequencers(ia_sequence_header_obu_, *codec_config_obus_,
-                               *audio_elements_, mix_presentation_obus_,
-                               descriptor_arbitrary_obus_, obu_sequencers_,
-                               streaming_obu_sequencer_, sequencers_finalized_);
+  return FinalizeObuSequencers(
+      ia_sequence_header_obu_, metadata_obus_, *codec_config_obus_,
+      *audio_elements_, mix_presentation_obus_, descriptor_arbitrary_obus_,
+      obu_sequencers_, streaming_obu_sequencer_, sequencers_finalized_);
 }
 
 absl::Status IamfEncoder::FinalizeEncode() {
@@ -685,18 +691,17 @@ absl::Status IamfEncoder::FinalizeEncode() {
   RETURN_IF_NOT_OK(FinalizeDescriptors(
       validate_user_loudness_, mix_presentation_finalizer_,
       mix_presentation_obus_, mix_presentation_obus_finalized_));
-  return FinalizeObuSequencers(ia_sequence_header_obu_, *codec_config_obus_,
-                               *audio_elements_, mix_presentation_obus_,
-                               descriptor_arbitrary_obus_, obu_sequencers_,
-                               streaming_obu_sequencer_, sequencers_finalized_);
+  return FinalizeObuSequencers(
+      ia_sequence_header_obu_, metadata_obus_, *codec_config_obus_,
+      *audio_elements_, mix_presentation_obus_, descriptor_arbitrary_obus_,
+      obu_sequencers_, streaming_obu_sequencer_, sequencers_finalized_);
 }
 
-const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-IamfEncoder::GetAudioElements() const {
+const DescriptorObus::AudioElementsById& IamfEncoder::GetAudioElements() const {
   return *audio_elements_;
 }
 
-const std::list<MixPresentationObu>& IamfEncoder::GetMixPresentationObus(
+const DescriptorObus::MixPresentationObus& IamfEncoder::GetMixPresentationObus(
     bool& output_is_finalized) const {
   output_is_finalized = mix_presentation_obus_finalized_;
   return mix_presentation_obus_;

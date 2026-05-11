@@ -35,10 +35,13 @@
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/loudness_calculator_base.h"
 #include "iamf/cli/loudness_calculator_factory_base.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/codec_config.pb.h"
+#include "iamf/cli/proto/output_audio_format.pb.h"
+#include "iamf/cli/proto_conversion/output_audio_format_utils.h"
 #include "iamf/cli/proto_conversion/proto_to_obu/codec_config_generator.h"
 #include "iamf/cli/renderer/audio_element_renderer_base.h"
 #include "iamf/cli/renderer_factory.h"
@@ -50,6 +53,7 @@
 #include "iamf/obu/audio_element.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/mix_presentation.h"
+#include "iamf/obu/rendering_config.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/repeated_ptr_field.h"
 
@@ -65,6 +69,10 @@ using ::testing::IsEmpty;
 using ::testing::Not;
 using ::testing::Return;
 using enum ChannelLabel::Label;
+
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 using absl::StatusCode::kFailedPrecondition;
 
@@ -249,9 +257,7 @@ class FinalizerTest : public ::testing::Test {
 
   void ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout() {
     sample_processor_factory_ =
-        [output_directory = output_directory_,
-         output_wav_file_bit_depth_override =
-             output_wav_file_bit_depth_override_](
+        [output_directory = output_directory_](
             DecodedUleb128 mix_presentation_id, int sub_mix_index,
             int layout_index, const Layout&, int num_channels, int sample_rate,
             int bit_depth,
@@ -259,16 +265,14 @@ class FinalizerTest : public ::testing::Test {
       if (sub_mix_index != 0 || layout_index != 0) {
         return nullptr;
       }
-      // Obey the override bit depth. But if it is not set, just match the input
-      // audio.
-      const uint8_t wav_file_bit_depth =
-          output_wav_file_bit_depth_override.value_or(bit_depth);
       const auto wav_path =
           absl::StrCat(output_directory.string(), "_id_", mix_presentation_id,
                        kSuffixAfterMixPresentationId);
-      return WavWriter::Create(wav_path, num_channels, sample_rate,
-                               wav_file_bit_depth, num_samples_per_frame);
+      return WavWriter::Create(wav_path, num_channels, sample_rate, bit_depth,
+                               num_samples_per_frame);
     };
+    ApplyOutputAudioFormatToSampleProcessorFactory(output_audio_format_,
+                                                   sample_processor_factory_);
   }
 
   void IterativeRenderingExpectOk(
@@ -290,16 +294,16 @@ class FinalizerTest : public ::testing::Test {
 
  protected:
   // Prerequisite OBUs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_configs_;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements_;
-  std::list<MixPresentationObu> obus_to_finalize_;
+  CodecConfigsById codec_configs_;
+  AudioElementsById audio_elements_;
+  MixPresentationObus obus_to_finalize_;
   std::list<ParameterBlockWithData> parameter_blocks_;
 
   // Finalizer create settings. Default to simplistic inputs that disable
   // most features.
   std::filesystem::path output_directory_ = GetAndCreateOutputDirectory("");
-  std::optional<uint8_t> output_wav_file_bit_depth_override_ =
-      kNoOverrideBitDepth;
+  iamf_tools_cli_proto::OutputAudioFormat output_audio_format_ =
+      iamf_tools_cli_proto::OUTPUT_FORMAT_WAV_BIT_DEPTH_AUTOMATIC;
   bool validate_loudness_ = kDontValidateLoudness;
   std::unique_ptr<RendererFactoryBase> renderer_factory_;
   std::unique_ptr<LoudnessCalculatorFactoryBase> loudness_calculator_factory_;
@@ -310,7 +314,7 @@ class FinalizerTest : public ::testing::Test {
 
   std::vector<IdLabeledFrameMap> ordered_labeled_frames_;
 
-  std::list<MixPresentationObu> finalized_obus_;
+  MixPresentationObus finalized_obus_;
 };
 
 // =Tests that the create function does not crash with various modes disabled.=
@@ -364,11 +368,11 @@ TEST_F(FinalizerTest, CreateFailsWitMismatchingNumSamplesPerFrame) {
       kMixPresentationId, {kAudioElementId, kStereoAudioElementId},
       /*common_parameter_id=*/999, kCommonParameterRate, obus_to_finalize_);
 
-  EXPECT_FALSE(RenderingMixPresentationFinalizer::Create(
-                   renderer_factory_.get(), loudness_calculator_factory_.get(),
-                   audio_elements_, sample_processor_factory_,
-                   obus_to_finalize_)
-                   .ok());
+  EXPECT_THAT(
+      RenderingMixPresentationFinalizer::Create(
+          renderer_factory_.get(), loudness_calculator_factory_.get(),
+          audio_elements_, sample_processor_factory_, obus_to_finalize_),
+      Not(IsOk()));
 }
 
 // =========== Tests that work is delegated to the renderer factory. ===========
@@ -535,7 +539,8 @@ TEST_F(FinalizerTest, OverridesBitDepthWhenRequested) {
   const LabelSamplesMap kLabelToSamples = {{kMono, {0, 1}}};
   AddLabeledFrame(kAudioElementId, kLabelToSamples);
   renderer_factory_ = std::make_unique<RendererFactory>();
-  output_wav_file_bit_depth_override_ = 32;
+  output_audio_format_ =
+      iamf_tools_cli_proto::OUTPUT_FORMAT_WAV_BIT_DEPTH_THIRTY_TWO;
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   std::list<ParameterBlockWithData> parameter_blocks;
   auto finalizer = CreateFinalizerExpectOk();
@@ -558,10 +563,9 @@ TEST_F(FinalizerTest, InvalidWhenFrameIsLargerThanNumSamplesPerFrame) {
   std::list<ParameterBlockWithData> parameter_blocks;
   auto finalizer = CreateFinalizerExpectOk();
 
-  EXPECT_FALSE(finalizer
-                   .PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
-                                     kEndTime, parameter_blocks)
-                   .ok());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks),
+              Not(IsOk()));
 }
 
 TEST_F(FinalizerTest, WavFileHasExpectedProperties) {
@@ -839,8 +843,8 @@ TEST_F(FinalizerTest, ValidatesUserLoudnessWhenRequested) {
               IsOk());
 
   EXPECT_THAT(finalizer.FinalizePushingTemporalUnits(), IsOk());
-  EXPECT_FALSE(
-      finalizer.GetFinalizedMixPresentationObus(validate_loudness_).ok());
+  EXPECT_THAT(finalizer.GetFinalizedMixPresentationObus(validate_loudness_),
+              Not(IsOk()));
 }
 
 //============== Various modes fallback to preserving loudness. ==============
@@ -937,8 +941,8 @@ TEST_F(FinalizerTest,
        GetFinalizedMixPresentationObusFailsBeforeFinalizePushingTemporalUnits) {
   auto finalizer = CreateFinalizerExpectOk();
 
-  EXPECT_FALSE(
-      finalizer.GetFinalizedMixPresentationObus(kDontValidateLoudness).ok());
+  EXPECT_THAT(finalizer.GetFinalizedMixPresentationObus(kDontValidateLoudness),
+              Not(IsOk()));
 }
 
 TEST_F(FinalizerTest,
@@ -1101,8 +1105,8 @@ TEST_F(FinalizerTest, InvalidComputedLoudnessFails) {
   // Do validate that computed loudness matches the user provided loudness -
   // since kArbitraryLoudnessInfo is the `computed` loudness, it won't.
   validate_loudness_ = true;
-  EXPECT_FALSE(
-      finalizer.GetFinalizedMixPresentationObus(validate_loudness_).ok());
+  EXPECT_THAT(finalizer.GetFinalizedMixPresentationObus(validate_loudness_),
+              Not(IsOk()));
 }
 
 // =========== Tests for GetPostProcessedSamplesAsSpan ===========

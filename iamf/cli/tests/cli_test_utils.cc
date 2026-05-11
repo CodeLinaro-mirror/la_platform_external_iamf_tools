@@ -18,20 +18,22 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <list>
 #include <memory>
 #include <numbers>
 #include <numeric>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
-// [internal] Placeholder for get runfiles header.
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
@@ -39,12 +41,11 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
-#include "iamf/cli/audio_frame_with_data.h"
+#include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
-#include "iamf/cli/descriptor_obu_parser.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/obu_processor.h"
 #include "iamf/cli/obu_with_data_generator.h"
-#include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/codec_config.pb.h"
 #include "iamf/cli/proto/mix_presentation.pb.h"
 #include "iamf/cli/proto/user_metadata.pb.h"
@@ -56,9 +57,12 @@
 #include "iamf/cli/user_metadata_builder/iamf_input_layout.h"
 #include "iamf/cli/wav_reader.h"
 #include "iamf/common/leb_generator.h"
+#include "iamf/common/q_format_or_floating_point.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/utils/macros.h"
+#include "iamf/common/utils/validation_utils.h"
 #include "iamf/common/write_bit_buffer.h"
+#include "iamf/obu/ambisonics_config.h"
 #include "iamf/obu/audio_element.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/decoder_config/aac_decoder_config.h"
@@ -66,17 +70,25 @@
 #include "iamf/obu/decoder_config/lpcm_decoder_config.h"
 #include "iamf/obu/decoder_config/opus_decoder_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
 #include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
+#include "iamf/obu/rendering_config.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/io/zero_copy_stream_impl.h"
 #include "src/google/protobuf/repeated_ptr_field.h"
 #include "src/google/protobuf/text_format.h"
 
 namespace iamf_tools {
+using ::absl_testing::IsOk;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 namespace {
 
@@ -105,55 +117,59 @@ void AddParamDefinition(DecodedUleb128 parameter_id,
       AudioElementParam{param_definition});
 }
 
+void GetAudioSubstreamIdsAndLabelsMap(
+    const int max_channel_number,
+    std::vector<DecodedUleb128>& audio_substream_ids,
+    SubstreamIdLabelsMap& substream_id_to_labels) {
+  for (int i = 0; i < max_channel_number; i++) {
+    const auto substream_id = static_cast<DecodedUleb128>(100 + i);
+    audio_substream_ids.push_back(substream_id);
+
+    const auto label = ChannelLabel::AmbisonicsChannelNumberToLabel(i);
+    ASSERT_THAT(label, IsOk());
+    substream_id_to_labels[substream_id].push_back(*label);
+  }
+}
+
 }  // namespace
 
-using ::absl_testing::IsOk;
-
-absl::Status CollectObusFromIaSequence(
-    ReadBitBuffer& read_bit_buffer,
-    DescriptorObuParser::ParsedDescriptorObus& parsed_descriptor_obus,
-    std::list<AudioFrameWithData>& audio_frames,
-    std::list<ParameterBlockWithData>& parameter_blocks) {
+absl::StatusOr<CollectedObus> CollectObusFromIaSequence(
+    ReadBitBuffer& read_bit_buffer) {
   bool insufficient_data = false;
   auto obu_processor = ObuProcessor::Create(
       /*is_exhaustive_and_exact=*/false, &read_bit_buffer, insufficient_data);
   EXPECT_FALSE(insufficient_data);
+  RETURN_IF_NOT_OK(ValidateNotNull(obu_processor, "obu_processor"));
+  CollectedObus collected_obus = {.obu_processor = std::move(obu_processor)};
 
   bool continue_processing = true;
   int temporal_unit_count = 0;
   ABSL_LOG(INFO) << "Starting Temporal Unit OBU processing";
   while (continue_processing) {
     std::optional<ObuProcessor::OutputTemporalUnit> output_temporal_unit;
-    RETURN_IF_NOT_OK(obu_processor->ProcessTemporalUnit(
+    RETURN_IF_NOT_OK(collected_obus.obu_processor->ProcessTemporalUnit(
         /*eos_is_end_of_sequence=*/true, output_temporal_unit,
         continue_processing));
     if (output_temporal_unit.has_value()) {
-      audio_frames.splice(audio_frames.end(),
-                          output_temporal_unit->output_audio_frames);
-      parameter_blocks.splice(parameter_blocks.end(),
-                              output_temporal_unit->output_parameter_blocks);
+      collected_obus.audio_frames.splice(
+          collected_obus.audio_frames.end(),
+          output_temporal_unit->output_audio_frames);
+      collected_obus.parameter_blocks.splice(
+          collected_obus.parameter_blocks.end(),
+          output_temporal_unit->output_parameter_blocks);
       temporal_unit_count++;
     }
   }
   ABSL_LOG(INFO) << "Processed " << temporal_unit_count
                  << " Temporal Unit OBUs";
 
-  // Move the processed data to the output.
-  parsed_descriptor_obus.ia_sequence_header =
-      std::move(obu_processor->ia_sequence_header_);
-  parsed_descriptor_obus.codec_config_obus =
-      std::move(obu_processor->codec_config_obus_);
-  parsed_descriptor_obus.audio_elements =
-      std::move(obu_processor->audio_elements_);
-  parsed_descriptor_obus.mix_presentation_obus =
-      std::move(obu_processor->mix_presentations_);
-  return absl::OkStatus();
+  return collected_obus;
 }
 
-void AddLpcmCodecConfig(
-    DecodedUleb128 codec_config_id, uint32_t num_samples_per_frame,
-    uint8_t sample_size, uint32_t sample_rate,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+void AddLpcmCodecConfig(DecodedUleb128 codec_config_id,
+                        uint32_t num_samples_per_frame, uint8_t sample_size,
+                        uint32_t sample_rate,
+                        CodecConfigsById& codec_config_obus) {
   // Initialize the Codec Config OBU.
   ASSERT_EQ(codec_config_obus.find(codec_config_id), codec_config_obus.end());
 
@@ -172,7 +188,7 @@ void AddLpcmCodecConfig(
 
 void AddLpcmCodecConfigWithIdAndSampleRate(
     uint32_t codec_config_id, uint32_t sample_rate,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+    CodecConfigsById& codec_config_obus) {
   // Many tests either don't care about the details. Or assumed these "default"
   // values.
   constexpr uint32_t kNumSamplesPerFrame = 8;
@@ -181,10 +197,9 @@ void AddLpcmCodecConfigWithIdAndSampleRate(
                      sample_rate, codec_config_obus);
 }
 
-void AddOpusCodecConfig(
-    uint32_t codec_config_id, uint32_t num_samples_per_frame,
-    uint32_t sample_rate,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+void AddOpusCodecConfig(uint32_t codec_config_id,
+                        uint32_t num_samples_per_frame, uint32_t sample_rate,
+                        CodecConfigsById& codec_config_obus) {
   // Initialize the Codec Config OBU.
   ASSERT_EQ(codec_config_obus.find(codec_config_id), codec_config_obus.end());
 
@@ -200,9 +215,8 @@ void AddOpusCodecConfig(
   codec_config_obus.emplace(codec_config_id, *std::move(obu));
 }
 
-void AddOpusCodecConfigWithId(
-    uint32_t codec_config_id,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+void AddOpusCodecConfigWithId(uint32_t codec_config_id,
+                              CodecConfigsById& codec_config_obus) {
   const uint32_t kNumSamplesPerFrame = 8;
   const uint32_t kSampleRate = 48000;
 
@@ -210,10 +224,10 @@ void AddOpusCodecConfigWithId(
                      codec_config_obus);
 }
 
-void AddFlacCodecConfig(
-    uint32_t codec_config_id, uint32_t num_samples_per_frame,
-    uint32_t sample_rate, uint8_t sample_size,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+void AddFlacCodecConfig(uint32_t codec_config_id,
+                        uint32_t num_samples_per_frame, uint8_t sample_size,
+                        uint32_t sample_rate,
+                        CodecConfigsById& codec_config_obus) {
   // Initialize the Codec Config OBU.
   ASSERT_EQ(codec_config_obus.find(codec_config_id), codec_config_obus.end());
 
@@ -236,20 +250,19 @@ void AddFlacCodecConfig(
   codec_config_obus.emplace(codec_config_id, *std::move(obu));
 }
 
-void AddFlacCodecConfigWithId(
-    uint32_t codec_config_id,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+void AddFlacCodecConfigWithId(uint32_t codec_config_id,
+                              CodecConfigsById& codec_config_obus) {
   const uint32_t kNumSamplesPerFrame = 16;
   const uint32_t kSampleRate = 48000;
   const uint8_t kSampleSize = 16;
-  AddFlacCodecConfig(codec_config_id, kNumSamplesPerFrame, kSampleRate,
-                     kSampleSize, codec_config_obus);
+  AddFlacCodecConfig(codec_config_id, kNumSamplesPerFrame, kSampleSize,
+                     kSampleRate, codec_config_obus);
 }
 
 void AddAacCodecConfig(
     uint32_t codec_config_id, uint32_t num_samples_per_frame,
-    uint32_t sample_rate,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+    AudioSpecificConfig::SampleFrequencyIndex sample_frequency_index,
+    CodecConfigsById& codec_config_obus) {
   // Initialize the Codec Config OBU.
   ASSERT_EQ(codec_config_obus.find(codec_config_id), codec_config_obus.end());
 
@@ -259,42 +272,23 @@ void AddAacCodecConfig(
        .num_samples_per_frame = num_samples_per_frame,
        .decoder_config = AacDecoderConfig{
            .decoder_specific_info_ = {
-               .audio_specific_config = {
-                   .sample_frequency_index_ =
-                       AudioSpecificConfig::SampleFrequencyIndex::kEscapeValue,
-                   .sampling_frequency_ = sample_rate}}}});
+               .audio_specific_config = {.sample_frequency_index_ =
+                                             sample_frequency_index}}}});
   ASSERT_THAT(obu, IsOk());
 
   codec_config_obus.emplace(codec_config_id, *std::move(obu));
 }
 
-void AddAacCodecConfigWithId(
-    uint32_t codec_config_id,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
-  constexpr uint32_t kNumSamplesPerFrame = 1024;
-  constexpr uint32_t kSampleRate = 48000;
-  AddAacCodecConfig(codec_config_id, kNumSamplesPerFrame, kSampleRate,
-                    codec_config_obus);
-}
-
 void AddAmbisonicsMonoAudioElementWithSubstreamIds(
     DecodedUleb128 audio_element_id, uint32_t codec_config_id,
     absl::Span<const DecodedUleb128> substream_ids,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements) {
+    const CodecConfigsById& codec_config_obus,
+    AudioElementsById& audio_elements) {
   // Check the `codec_config_id` is known and this is a new
   // `audio_element_id`.
   auto codec_config_iter = codec_config_obus.find(codec_config_id);
   ASSERT_NE(codec_config_iter, codec_config_obus.end());
   ASSERT_EQ(audio_elements.find(audio_element_id), audio_elements.end());
-
-  // Initialize the Audio Element OBU without any parameters.
-  AudioElementObu obu = AudioElementObu(
-      ObuHeader(), audio_element_id, AudioElementObu::kAudioElementSceneBased,
-      0, codec_config_id);
-  obu.InitializeParams(0);
-  obu.InitializeAudioSubstreams(substream_ids.size());
-  obu.audio_substream_ids_.assign(substream_ids.begin(), substream_ids.end());
 
   // Initialize to n-th order ambisonics. Choose the lowest order that can fit
   // all `substream_ids`. This may result in mixed-order ambisonics.
@@ -302,36 +296,38 @@ void AddAmbisonicsMonoAudioElementWithSubstreamIds(
   ASSERT_THAT(AmbisonicsConfig::GetNextValidOutputChannelCount(
                   substream_ids.size(), next_valid_output_channel_count),
               IsOk());
-  EXPECT_THAT(obu.InitializeAmbisonicsMono(next_valid_output_channel_count,
-                                           substream_ids.size()),
-              IsOk());
 
-  auto& channel_mapping =
-      std::get<AmbisonicsMonoConfig>(
-          std::get<AmbisonicsConfig>(obu.config_).ambisonics_config)
-          .channel_mapping;
   // Map the first n channels from [0, n] in input order. Leave the rest of
   // the channels as unmapped.
-  std::fill(channel_mapping.begin(), channel_mapping.end(),
-            AmbisonicsMonoConfig::kInactiveAmbisonicsChannelNumber);
+  std::vector<uint8_t> channel_mapping(
+      next_valid_output_channel_count,
+      AmbisonicsMonoConfig::kInactiveAmbisonicsChannelNumber);
   std::iota(channel_mapping.begin(),
             channel_mapping.begin() + substream_ids.size(), 0);
 
-  AudioElementWithData audio_element = {
-      .obu = std::move(obu), .codec_config = &codec_config_iter->second};
-  ASSERT_THAT(ObuWithDataGenerator::FinalizeAmbisonicsConfig(
-                  audio_element.obu, audio_element.substream_id_to_labels),
-              IsOk());
+  // Create the Audio Element OBU without any parameters.
+  auto obu = AudioElementObu::CreateForMonoAmbisonics(
+      ObuHeader(), audio_element_id, 0, codec_config_id, substream_ids,
+      channel_mapping);
+  ASSERT_THAT(obu, IsOk());
 
-  audio_elements.emplace(audio_element_id, std::move(audio_element));
+  AudioElementWithData audio_element_with_data{
+      .obu = *std::move(obu),
+      .codec_config = &codec_config_iter->second,
+  };
+  ASSERT_THAT(ObuWithDataGenerator::FinalizeAmbisonicsConfig(
+                  audio_element_with_data.obu,
+                  audio_element_with_data.substream_id_to_labels),
+              IsOk());
+  audio_elements.emplace(audio_element_id, std::move(audio_element_with_data));
 }
 
 // Adds a scalable Audio Element OBU based on the input arguments.
 void AddScalableAudioElementWithSubstreamIds(
     IamfInputLayout input_layout, DecodedUleb128 audio_element_id,
     uint32_t codec_config_id, absl::Span<const DecodedUleb128> substream_ids,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements) {
+    const CodecConfigsById& codec_config_obus,
+    AudioElementsById& audio_elements) {
   google::protobuf::RepeatedPtrField<
       iamf_tools_cli_proto::AudioElementObuMetadata>
       audio_element_metadatas;
@@ -360,28 +356,29 @@ void AddScalableAudioElementWithSubstreamIds(
 void AddMixPresentationObuWithAudioElementIds(
     DecodedUleb128 mix_presentation_id,
     const std::vector<DecodedUleb128>& audio_element_ids,
-    DecodedUleb128 common_parameter_id, DecodedUleb128 common_parameter_rate,
-    std::list<MixPresentationObu>& mix_presentations) {
+    uint32_t mix_gain_parameter_id, uint32_t parameter_rate,
+    MixPresentationObus& mix_presentations) {
   // Configure one of the simplest mix presentation. Mix presentations REQUIRE
   // at least one sub-mix and a stereo layout.
   AddMixPresentationObuWithConfigurableLayouts(
-      mix_presentation_id, audio_element_ids, common_parameter_id,
-      common_parameter_rate,
-      {LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0}, mix_presentations);
+      mix_presentation_id, audio_element_ids, mix_gain_parameter_id,
+      parameter_rate, {LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0},
+      mix_presentations);
 }
 
 void AddMixPresentationObuWithConfigurableLayouts(
     DecodedUleb128 mix_presentation_id,
     const std::vector<DecodedUleb128>& audio_element_ids,
-    DecodedUleb128 common_parameter_id, DecodedUleb128 common_parameter_rate,
+    uint32_t mix_gain_parameter_id, uint32_t parameter_rate,
     const std::vector<LoudspeakersSsConventionLayout::SoundSystem>&
         sound_system_layouts,
-    std::list<MixPresentationObu>& mix_presentations) {
+    MixPresentationObus& mix_presentations) {
   MixGainParamDefinition common_mix_gain_param_definition;
-  common_mix_gain_param_definition.parameter_id_ = common_parameter_id;
-  common_mix_gain_param_definition.parameter_rate_ = common_parameter_rate;
+  common_mix_gain_param_definition.parameter_id_ = mix_gain_parameter_id;
+  common_mix_gain_param_definition.parameter_rate_ = parameter_rate;
   common_mix_gain_param_definition.param_definition_mode_ = true;
-  common_mix_gain_param_definition.default_mix_gain_ = 0;
+  common_mix_gain_param_definition.default_mix_gain_ =
+      QFormatOrFloatingPoint::MakeFromQ7_8(0);
   std::vector<MixPresentationLayout> layouts;
   for (const auto& sound_system : sound_system_layouts) {
     layouts.push_back(
@@ -456,6 +453,38 @@ void AddReconGainParamDefinition(DecodedUleb128 parameter_id,
                      param_definition);
 }
 
+void GetFullOrderAmbisonicsMonoArguments(
+    const int order, AmbisonicsConfig& ambisonics_config,
+    std::vector<DecodedUleb128>& audio_substream_ids,
+    SubstreamIdLabelsMap& substream_id_to_labels) {
+  ambisonics_config = MakeFullOrderAmbisonicsMonoConfig(order);
+  GetAudioSubstreamIdsAndLabelsMap(ambisonics_config.GetNumSubstreams(),
+                                   audio_substream_ids, substream_id_to_labels);
+}
+
+void GetFullOrderAmbisonicsProjectionArguments(
+    const int order, AmbisonicsConfig& ambisonics_config,
+    std::vector<DecodedUleb128>& audio_substream_ids,
+    SubstreamIdLabelsMap& substream_id_to_labels) {
+  constexpr int16_t kMaxGain = std::numeric_limits<int16_t>::max();
+  const int max_channel_number = (order + 1) * (order + 1);
+  std::vector<int16_t> demxing_matrix(max_channel_number * max_channel_number);
+  for (int i = 0; i < max_channel_number; i++) {
+    // Create a near-identity demixing matrix.
+    for (int j = 0; j < max_channel_number; j++) {
+      int index = i * max_channel_number + j;
+      demxing_matrix[index] = (i == j) ? kMaxGain : 0;
+    }
+  }
+  auto projection_config = AmbisonicsProjectionConfig::Create(
+      static_cast<uint8_t>(max_channel_number),
+      static_cast<uint8_t>(max_channel_number), 0, demxing_matrix);
+  ASSERT_THAT(projection_config, IsOk());
+  ambisonics_config = {.ambisonics_config = *projection_config};
+  GetAudioSubstreamIdsAndLabelsMap(max_channel_number, audio_substream_ids,
+                                   substream_id_to_labels);
+}
+
 WavReader CreateWavReaderExpectOk(const std::string& filename,
                                   int num_samples_per_frame) {
   auto wav_reader = WavReader::CreateFromFile(filename, num_samples_per_frame);
@@ -495,14 +524,6 @@ std::string GetAndCreateOutputDirectory(absl::string_view suffix) {
   EXPECT_TRUE(
       std::filesystem::create_directories(output_directory, error_code));
   return output_directory;
-}
-
-std::string GetRunfilesPath(absl::string_view path) {
-  return (std::filesystem::current_path() / path).string();
-}
-
-std::string GetRunfilesFile(absl::string_view path, std::string_view filename) {
-  return ((std::filesystem::current_path() / path) / filename).string();
 }
 
 std::vector<uint8_t> SerializeObusExpectOk(
@@ -548,7 +569,7 @@ uint32_t GetSampleRateForCodecConfigMetadata(
     DecodedUleb128 codec_config_id) {
   auto codec_config_generator =
       CodecConfigGenerator(user_metadata.codec_config_metadata());
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   EXPECT_THAT(codec_config_generator.Generate(codec_config_obus), IsOk());
   if (codec_config_obus.contains(codec_config_id)) {
     return codec_config_obus.at(codec_config_id).GetOutputSampleRate();

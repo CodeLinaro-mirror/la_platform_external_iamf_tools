@@ -31,7 +31,7 @@ cc_library(
     deps = [
         "//iamf/cli/proto:obu_header_cc_proto",
         "//iamf/common/utils:macros",
-        "//iamf/common/utils:obu_util",
+        "//iamf/common/utils:numeric_utils",
         "//iamf/obu:obu_header",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/types:span",
@@ -48,10 +48,10 @@ cc_library(
         "//iamf/cli/proto_conversion:proto_utils",
         "//iamf/common/utils:macros",
         "//iamf/common/utils:validation_utils",
-        "//iamf/obu:param_definitions",
         "//iamf/obu:parameter_block",
         "//iamf/obu:parameter_data",
         "//iamf/obu:types",
+        "//iamf/obu/param_definitions:param_definition_base",
         "@abseil-cpp//absl/status:statusor",
     ],
 )

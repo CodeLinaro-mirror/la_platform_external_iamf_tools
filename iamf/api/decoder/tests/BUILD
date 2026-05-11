@@ -10,17 +10,18 @@ cc_test(
     data = [
         "//iamf/cli/testdata:fuzz_test_iamf",
     ],
-    shard_count = 2,
+    shard_count = 5,
     target_compatible_with = [
         "@platforms//os:linux",
     ],
     deps = [
         "//iamf/api/decoder:iamf_decoder",
-        "//iamf/cli/tests:cli_test_utils",
+        "//iamf/cli/tests:iamf_status_adl",
+        "//iamf/cli/tests/portable:get_test_path",
         "//iamf/include/iamf_tools:iamf_tools_api_types",
         "@abseil-cpp//absl/strings:string_view",
-        "@com_google_fuzztest//fuzztest",
-        "@com_google_googletest//:gtest_main",
+        "@fuzztest//fuzztest",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -31,21 +32,21 @@ cc_test(
         "//iamf/api/decoder:iamf_decoder",
         "//iamf/cli:audio_element_with_data",
         "//iamf/cli:audio_frame_with_data",
+        "//iamf/cli:descriptor_obus",
         "//iamf/cli:parameter_block_with_data",
         "//iamf/cli/tests:cli_test_utils",
         "//iamf/cli/user_metadata_builder:iamf_input_layout",
         "//iamf/include/iamf_tools:iamf_tools_api_types",
         "//iamf/obu:audio_frame",
-        "//iamf/obu:codec_config",
         "//iamf/obu:ia_sequence_header",
         "//iamf/obu:mix_presentation",
         "//iamf/obu:obu_base",
         "//iamf/obu:obu_header",
         "//iamf/obu:temporal_delimiter",
         "//iamf/obu:types",
-        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/types:span",
-        "@com_google_googletest//:gtest_main",
+        "@googletest//:gtest_main",
     ],
 )
 # keep-sorted end

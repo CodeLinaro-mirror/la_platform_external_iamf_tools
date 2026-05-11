@@ -18,7 +18,6 @@ cc_library(
         "//iamf/cli/internal/transmuxer:__pkg__",
         "//iamf/cli/proto_conversion/proto_to_obu:__pkg__",
         "//iamf/cli/proto_conversion/tests:__pkg__",
-        "//iamf/cli/tests:__pkg__",
         "//iamf/cli/user_metadata_builder/tests:__pkg__",
     ],
     deps = [
@@ -40,6 +39,7 @@ cc_library(
         "//iamf/cli/proto:codec_config_cc_proto",
         "//iamf/common/utils:macros",
         "//iamf/common/utils:validation_utils",
+        "//iamf/obu:substream_channel_count",
         "//iamf/obu:types",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
@@ -55,13 +55,13 @@ cc_library(
     visibility = [
         "//iamf/cli:__pkg__",
         "//iamf/cli/proto_conversion/tests:__pkg__",
-        "//iamf/cli/tests:__pkg__",
     ],
     deps = [
         ":channel_label_utils",
         "//iamf/cli:audio_element_with_data",
         "//iamf/cli:channel_label",
         "//iamf/cli:demixing_module",
+        "//iamf/cli:descriptor_obus",
         "//iamf/cli/proto:user_metadata_cc_proto",
         "//iamf/common/utils:macros",
         "//iamf/obu:types",
@@ -103,6 +103,7 @@ cc_library(
     visibility = [
         "//iamf/cli:__pkg__",
         "//iamf/cli/proto_conversion:__subpackages__",
+        "//iamf/cli/tests:__pkg__",
     ],
     deps = [
         "//iamf/cli:rendering_mix_presentation_finalizer",
@@ -120,11 +121,9 @@ cc_library(
     srcs = ["proto_utils.cc"],
     hdrs = ["proto_utils.h"],
     visibility = [
-        # TODO(b/400697000): Break up visibility for the api directory.
-        "//iamf/api:__subpackages__",
-        "//iamf/include/iamf_tools:__subpackages__",
         "//iamf/cli:__pkg__",
         "//iamf/cli/proto_conversion:__subpackages__",
+        "//iamf/include/iamf_tools:__subpackages__",
     ],
     deps = [
         ":lookup_tables",
@@ -132,16 +131,19 @@ cc_library(
         "//iamf/cli/proto:param_definitions_cc_proto",
         "//iamf/cli/proto:parameter_data_cc_proto",
         "//iamf/cli/proto:test_vector_metadata_cc_proto",
+        "//iamf/cli/proto:types_cc_proto",
         "//iamf/common:leb_generator",
+        "//iamf/common:q_format_or_floating_point",
         "//iamf/common/utils:macros",
         "//iamf/common/utils:map_utils",
         "//iamf/common/utils:numeric_utils",
         "//iamf/obu:obu_header",
-        "//iamf/obu:param_definitions",
         "//iamf/obu:parameter_data",
         "//iamf/obu:types",
+        "//iamf/obu/param_definitions:param_definition_base",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings:string_view",
     ],
 )

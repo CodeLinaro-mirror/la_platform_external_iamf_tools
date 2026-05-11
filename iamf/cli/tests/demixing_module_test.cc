@@ -21,7 +21,6 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
@@ -30,13 +29,13 @@
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/channel_label.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/proto/user_metadata.pb.h"
 #include "iamf/cli/substream_frames.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/common/utils/numeric_utils.h"
 #include "iamf/obu/audio_element.h"
 #include "iamf/obu/audio_frame.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
@@ -47,12 +46,16 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
-using enum ChannelLabel::Label;
 using ::testing::DoubleEq;
 using ::testing::DoubleNear;
 using ::testing::IsEmpty;
 using ::testing::Not;
 using ::testing::Pointwise;
+
+using enum ChannelLabel::Label;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using absl::MakeConstSpan;
 
 constexpr DecodedUleb128 kAudioElementId = 137;
 constexpr std::array<uint8_t, 12> kReconGainValues = {
@@ -98,9 +101,9 @@ TEST(FindSamplesOrDemixedSamples, InvalidWhenThereIsNoDemixingLabel) {
   const LabelSamplesMap kLabelToSamples = {{kDemixedR2, kSamplesToFind}};
 
   absl::Span<const InternalSampleType> found_samples;
-  EXPECT_FALSE(DemixingModule::FindSamplesOrDemixedSamples(kL2, kLabelToSamples,
-                                                           found_samples)
-                   .ok());
+  EXPECT_THAT(DemixingModule::FindSamplesOrDemixedSamples(kL2, kLabelToSamples,
+                                                          found_samples),
+              Not(IsOk()));
 }
 
 TEST(FindSamplesOrDemixedSamples, RegularSamplesTakePrecedence) {
@@ -120,34 +123,30 @@ TEST(FindSamplesOrDemixedSamples, ErrorNoMatchingSamples) {
   const LabelSamplesMap kLabelToSamples = {{kL2, kSamplesToFind}};
 
   absl::Span<const InternalSampleType> found_samples;
-  EXPECT_FALSE(DemixingModule::FindSamplesOrDemixedSamples(kL3, kLabelToSamples,
-                                                           found_samples)
-                   .ok());
+  EXPECT_THAT(DemixingModule::FindSamplesOrDemixedSamples(kL3, kLabelToSamples,
+                                                          found_samples),
+              Not(IsOk()));
 }
 
-void InitAudioElementWithLabelsAndLayers(
+void InitAudioElementWithLabelsAndScalableChannelLayout(
     const SubstreamIdLabelsMap& substream_id_to_labels,
-    const std::vector<ChannelAudioLayerConfig::LoudspeakerLayout>&
-        loudspeaker_layouts,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements) {
-  auto [iter, unused_inserted] = audio_elements.emplace(
-      kAudioElementId,
-      AudioElementWithData{
-          .obu = AudioElementObu(ObuHeader(), kAudioElementId,
-                                 AudioElementObu::kAudioElementChannelBased,
-                                 /*reserved=*/0,
-                                 /*codec_config_id=*/0),
-          .substream_id_to_labels = substream_id_to_labels,
-      });
-  auto& obu = iter->second.obu;
-  ASSERT_THAT(
-      obu.InitializeScalableChannelLayout(loudspeaker_layouts.size(), 0),
-      IsOk());
-  auto& config = std::get<ScalableChannelLayoutConfig>(obu.config_);
-  for (int i = 0; i < loudspeaker_layouts.size(); ++i) {
-    config.channel_audio_layer_configs[i].loudspeaker_layout =
-        loudspeaker_layouts[i];
+    const ScalableChannelLayoutConfig& config,
+    AudioElementsById& audio_elements) {
+  std::vector<DecodedUleb128> substream_ids;
+  substream_ids.reserve(substream_id_to_labels.size());
+  for (const auto& [substream_id, _] : substream_id_to_labels) {
+    substream_ids.push_back(substream_id);
   }
+  auto obu = AudioElementObu::CreateForScalableChannelLayout(
+      ObuHeader(), kAudioElementId, /*reserved=*/0, /*codec_config_id=*/0,
+      substream_ids, config);
+  ASSERT_THAT(obu, IsOk());
+
+  audio_elements.emplace(kAudioElementId,
+                         AudioElementWithData{
+                             .obu = *std::move(obu),
+                             .substream_id_to_labels = substream_id_to_labels,
+                         });
 }
 
 TEST(CreateForDownMixingAndReconstruction, EmptyConfigMapIsOk) {
@@ -175,12 +174,23 @@ TEST(CreateForDownMixingAndReconstruction, ValidWithTwoLayerStereo) {
   EXPECT_THAT(demixing_module, IsOk());
 }
 
+const ScalableChannelLayoutConfig kOneLayerStereoConfig = {
+    .channel_audio_layer_configs = {
+        {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
+         .substream_count = 1,
+         .coupled_substream_count = 1}}};
+
+const ScalableChannelLayoutConfig kTwoLayerStereoConfig = {
+    .channel_audio_layer_configs = {
+        {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutMono,
+         .substream_count = 1},
+        {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
+         .substream_count = 1}}};
+
 TEST(InitializeForReconstruction, NeverCreatesDownMixers) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers({{0, {kMono}}, {1, {kL2}}},
-                                      {ChannelAudioLayerConfig::kLayoutMono,
-                                       ChannelAudioLayerConfig::kLayoutStereo},
-                                      audio_elements);
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{0, {kMono}}, {1, {kL2}}}, kTwoLayerStereoConfig, audio_elements);
   const auto demixing_module = DemixingModule::CreateForReconstruction(
       DemixingModule::CreateIdToReconstructionConfig(audio_elements));
   ASSERT_THAT(demixing_module, IsOk());
@@ -192,11 +202,9 @@ TEST(InitializeForReconstruction, NeverCreatesDownMixers) {
 }
 
 TEST(CreateForReconstruction, CreatesOneDemixerForTwoLayerStereo) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers({{0, {kMono}}, {1, {kL2}}},
-                                      {ChannelAudioLayerConfig::kLayoutMono,
-                                       ChannelAudioLayerConfig::kLayoutStereo},
-                                      audio_elements);
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{0, {kMono}}, {1, {kL2}}}, kTwoLayerStereoConfig, audio_elements);
   const auto demixing_module = DemixingModule::CreateForReconstruction(
       DemixingModule::CreateIdToReconstructionConfig(audio_elements));
   ASSERT_THAT(demixing_module, IsOk());
@@ -208,27 +216,32 @@ TEST(CreateForReconstruction, CreatesOneDemixerForTwoLayerStereo) {
 }
 
 TEST(CreateForReconstruction, FailsForReservedLayout14) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers(
-      {{0, {kOmitted}}}, {ChannelAudioLayerConfig::kLayoutReserved14},
-      audio_elements);
+  const ScalableChannelLayoutConfig kReserved14Config = {
+      .channel_audio_layer_configs = {
+          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutReserved14,
+           .substream_count = 1}}};
+
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{0, {kOmitted}}}, kReserved14Config, audio_elements);
 
   const auto demixing_module = DemixingModule::CreateForReconstruction(
       DemixingModule::CreateIdToReconstructionConfig(audio_elements));
 
-  EXPECT_FALSE(demixing_module.ok());
+  EXPECT_THAT(demixing_module, Not(IsOk()));
 }
 
 TEST(CreateForReconstruction, ValidForExpandedLayoutLFE) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers(
-      {{0, {kLFE}}}, {ChannelAudioLayerConfig::kLayoutExpanded},
-      audio_elements);
-  std::get<ScalableChannelLayoutConfig>(
-      audio_elements.at(kAudioElementId).obu.config_)
-      .channel_audio_layer_configs[0]
-      .expanded_loudspeaker_layout =
-      ChannelAudioLayerConfig::kExpandedLayoutLFE;
+  const ScalableChannelLayoutConfig kExpandedLayoutLFEConfig = {
+      .channel_audio_layer_configs = {
+          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
+           .substream_count = 1,
+           .expanded_loudspeaker_layout =
+               ChannelAudioLayerConfig::kExpandedLayoutLFE}}};
+
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{0, {kLFE}}}, kExpandedLayoutLFEConfig, audio_elements);
 
   const auto demixing_module = DemixingModule::CreateForReconstruction(
       DemixingModule::CreateIdToReconstructionConfig(audio_elements));
@@ -237,10 +250,9 @@ TEST(CreateForReconstruction, ValidForExpandedLayoutLFE) {
 }
 
 TEST(CreateForReconstruction, CreatesNoDemixersForSingleLayerChannelBased) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers({{0, {kL2, kR2}}},
-                                      {ChannelAudioLayerConfig::kLayoutStereo},
-                                      audio_elements);
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{0, {kL2, kR2}}}, kOneLayerStereoConfig, audio_elements);
   const auto demixing_module = DemixingModule::CreateForReconstruction(
       DemixingModule::CreateIdToReconstructionConfig(audio_elements));
   ASSERT_THAT(demixing_module, IsOk());
@@ -254,9 +266,9 @@ TEST(CreateForReconstruction, CreatesNoDemixersForSingleLayerChannelBased) {
 TEST(CreateForReconstruction, CreatesNoDemixersForAmbisonics) {
   const DecodedUleb128 kCodecConfigId = 0;
   constexpr std::array<DecodedUleb128, 4> kAmbisonicsSubstreamIds{0, 1, 2, 3};
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_configs;
+  CodecConfigsById codec_configs;
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, 48000, codec_configs);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(kAudioElementId, kCodecConfigId,
                                                 kAmbisonicsSubstreamIds,
                                                 codec_configs, audio_elements);
@@ -272,12 +284,10 @@ TEST(CreateForReconstruction, CreatesNoDemixersForAmbisonics) {
 }
 
 TEST(DemixOriginalAudioSamples, ReturnsErrorAfterCreateForReconstruction) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers(
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
       {{kMonoSubstreamId, {kMono}}, {kL2SubstreamId, {kL2}}},
-      {ChannelAudioLayerConfig::kLayoutMono,
-       ChannelAudioLayerConfig::kLayoutStereo},
-      audio_elements);
+      kTwoLayerStereoConfig, audio_elements);
   const auto demixing_module = DemixingModule::CreateForReconstruction(
       DemixingModule::CreateIdToReconstructionConfig(audio_elements));
   ASSERT_THAT(demixing_module, IsOk());
@@ -288,12 +298,10 @@ TEST(DemixOriginalAudioSamples, ReturnsErrorAfterCreateForReconstruction) {
 TEST(DemixDecodedAudioSamples, OutputContainsOriginalAndDemixedSamples) {
   const std::vector<std::vector<int32_t>> kDecodedSamplesInt = {{0}};
   const auto kDecodedSamples = Int32ToInternalSampleType2D(kDecodedSamplesInt);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers(
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
       {{kMonoSubstreamId, {kMono}}, {kL2SubstreamId, {kL2}}},
-      {ChannelAudioLayerConfig::kLayoutMono,
-       ChannelAudioLayerConfig::kLayoutStereo},
-      audio_elements);
+      kTwoLayerStereoConfig, audio_elements);
   std::list<AudioFrameWithData> decoded_audio_frames;
   decoded_audio_frames.push_back(AudioFrameWithData{
       .obu = AudioFrameObu(
@@ -330,10 +338,10 @@ TEST(DemixDecodedAudioSamples, OutputContainsOriginalAndDemixedSamples) {
 TEST(DemixDecodedAudioSamples, ReturnsErrorWhenChannelCountsMismatch) {
   // Configure a stereo audio element. We'd typically expected audio frames to
   // have two channels.
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers({{kStereoSubstreamId, {kL2, kR2}}},
-                                      {ChannelAudioLayerConfig::kLayoutStereo},
-                                      audio_elements);
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{kStereoSubstreamId, {kL2, kR2}}}, kOneLayerStereoConfig,
+      audio_elements);
   const auto demixing_module = DemixingModule::CreateForReconstruction(
       DemixingModule::CreateIdToReconstructionConfig(audio_elements));
   ASSERT_THAT(demixing_module, IsOk());
@@ -358,6 +366,68 @@ TEST(DemixDecodedAudioSamples, ReturnsErrorWhenChannelCountsMismatch) {
               Not(IsOk()));
 }
 
+TEST(DemixDecodedAudioSamples,
+     ReturnsErrorWhenSampleCountsMismatchAcrossChannels) {
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{kStereoSubstreamId, {kL2, kR2}}}, kOneLayerStereoConfig,
+      audio_elements);
+  const auto demixing_module = DemixingModule::CreateForReconstruction(
+      DemixingModule::CreateIdToReconstructionConfig(audio_elements));
+  ASSERT_THAT(demixing_module, IsOk());
+  // Configure two channels, with different sample counts.
+  const std::vector<std::vector<InternalSampleType>> kErrorMismatchedSamples = {
+      {0.0}, {0.0, 0.0}};
+  std::list<AudioFrameWithData> decoded_audio_frames = {(AudioFrameWithData{
+      .obu = AudioFrameObu(
+          ObuHeader{.num_samples_to_trim_at_end = kZeroSamplesToTrimAtEnd,
+                    .num_samples_to_trim_at_start = kZeroSamplesToTrimAtStart},
+          kStereoSubstreamId, {}),
+      .start_timestamp = kStartTimestamp,
+      .end_timestamp = kEndTimestamp,
+      .decoded_samples = MakeConstSpan(kErrorMismatchedSamples),
+      .down_mixing_params = DownMixingParams()})};
+
+  EXPECT_THAT(demixing_module->DemixDecodedAudioSamples(decoded_audio_frames),
+              Not(IsOk()));
+}
+
+TEST(DemixDecodedAudioSamples,
+     ReturnsErrorWhenSampleCountsMismatchAcrossSubstreams) {
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
+      {{0, {kMono}}, {1, {kL2}}}, kTwoLayerStereoConfig, audio_elements);
+  const auto demixing_module = DemixingModule::CreateForReconstruction(
+      DemixingModule::CreateIdToReconstructionConfig(audio_elements));
+  ASSERT_THAT(demixing_module, IsOk());
+  const std::vector<std::vector<InternalSampleType>> kSubstream0Samples = {
+      {0.0}};
+  const std::vector<std::vector<InternalSampleType>> kSubstream1Samples = {
+      {0.0, 0.1}};
+  std::list<AudioFrameWithData> decoded_audio_frames = {
+      // Substream 0 has one sample.
+      {.obu = AudioFrameObu(
+           ObuHeader{.num_samples_to_trim_at_end = kZeroSamplesToTrimAtEnd,
+                     .num_samples_to_trim_at_start = kZeroSamplesToTrimAtStart},
+           0, {}),
+       .start_timestamp = kStartTimestamp,
+       .end_timestamp = kEndTimestamp,
+       .decoded_samples = MakeConstSpan(kSubstream0Samples),
+       .down_mixing_params = DownMixingParams()},
+      // Substream 1 has two samples.
+      {.obu = AudioFrameObu(
+           ObuHeader{.num_samples_to_trim_at_end = kZeroSamplesToTrimAtEnd,
+                     .num_samples_to_trim_at_start = kZeroSamplesToTrimAtStart},
+           1, {}),
+       .start_timestamp = kStartTimestamp,
+       .end_timestamp = kEndTimestamp,
+       .decoded_samples = MakeConstSpan(kSubstream1Samples),
+       .down_mixing_params = DownMixingParams()}};
+
+  EXPECT_THAT(demixing_module->DemixDecodedAudioSamples(decoded_audio_frames),
+              Not(IsOk()));
+}
+
 TEST(DemixDecodedAudioSamples, OutputEchoesTimingInformation) {
   // These values are not very sensible, but as long as they are consistent
   // between related frames it is OK.
@@ -368,12 +438,10 @@ TEST(DemixDecodedAudioSamples, OutputEchoesTimingInformation) {
   const DecodedUleb128 kL2SubstreamId = 1;
   const std::vector<std::vector<int32_t>> kDecodedSamplesInt = {{0}};
   const auto kDecodedSamples = Int32ToInternalSampleType2D(kDecodedSamplesInt);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers(
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
       {{kMonoSubstreamId, {kMono}}, {kL2SubstreamId, {kL2}}},
-      {ChannelAudioLayerConfig::kLayoutMono,
-       ChannelAudioLayerConfig::kLayoutStereo},
-      audio_elements);
+      kTwoLayerStereoConfig, audio_elements);
   std::list<AudioFrameWithData> decoded_audio_frames;
   decoded_audio_frames.push_back(AudioFrameWithData{
       .obu = AudioFrameObu(
@@ -420,12 +488,10 @@ TEST(DemixDecodedAudioSamples, OutputEchoesOriginalLabels) {
       Int32ToInternalSampleType2D(kDecodedMonoSamplesInt);
   const auto kDecodedL2Samples =
       Int32ToInternalSampleType2D(kDecodedL2SamplesInt);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers(
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
       {{kMonoSubstreamId, {kMono}}, {kL2SubstreamId, {kL2}}},
-      {ChannelAudioLayerConfig::kLayoutMono,
-       ChannelAudioLayerConfig::kLayoutStereo},
-      audio_elements);
+      kTwoLayerStereoConfig, audio_elements);
   std::list<AudioFrameWithData> decoded_audio_frames;
   decoded_audio_frames.push_back(AudioFrameWithData{
       .obu = AudioFrameObu(
@@ -476,13 +542,11 @@ TEST(DemixDecodedAudioSamples, OutputHasReconstructedLayers) {
       Int32ToInternalSampleType2D(kDecodedMonoSamplesInt);
   const auto kDecodedL2Samples =
       Int32ToInternalSampleType2D(kDecodedL2SamplesInt);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
 
-  InitAudioElementWithLabelsAndLayers(
+  InitAudioElementWithLabelsAndScalableChannelLayout(
       {{kMonoSubstreamId, {kMono}}, {kL2SubstreamId, {kL2}}},
-      {ChannelAudioLayerConfig::kLayoutMono,
-       ChannelAudioLayerConfig::kLayoutStereo},
-      audio_elements);
+      kTwoLayerStereoConfig, audio_elements);
   std::list<AudioFrameWithData> decoded_audio_frames;
   decoded_audio_frames.push_back(AudioFrameWithData{
       .obu = AudioFrameObu(
@@ -525,16 +589,14 @@ TEST(DemixDecodedAudioSamples, OutputHasReconstructedLayers) {
 TEST(DemixDecodedAudioSamples, OutputContainsReconGainAndLayerInfo) {
   const std::vector<std::vector<int32_t>> kDecodedSamplesInt = {{0}};
   const auto kDecodedSamples = Int32ToInternalSampleType2D(kDecodedSamplesInt);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitAudioElementWithLabelsAndLayers(
+  AudioElementsById audio_elements;
+  InitAudioElementWithLabelsAndScalableChannelLayout(
       {{kMonoSubstreamId, {kMono}}, {kL2SubstreamId, {kL2}}},
-      {ChannelAudioLayerConfig::kLayoutMono,
-       ChannelAudioLayerConfig::kLayoutStereo},
-      audio_elements);
+      kTwoLayerStereoConfig, audio_elements);
   std::list<AudioFrameWithData> decoded_audio_frames;
   ReconGainInfoParameterData recon_gain_info_parameter_data;
-  recon_gain_info_parameter_data.recon_gain_elements.push_back(ReconGainElement{
-      .recon_gain_flag = DecodedUleb128(1), .recon_gain = kReconGainValues});
+  recon_gain_info_parameter_data.recon_gain_elements.push_back(
+      ReconGainElement{.recon_gain_flag = 1, .recon_gain = kReconGainValues});
   decoded_audio_frames.push_back(AudioFrameWithData{
       .obu = AudioFrameObu(
           ObuHeader{
@@ -580,7 +642,7 @@ TEST(DemixDecodedAudioSamples, OutputContainsReconGainAndLayerInfo) {
   const auto& recon_gain_element =
       labeled_frame.recon_gain_info_parameter_data.recon_gain_elements.at(0);
   ASSERT_TRUE(recon_gain_element.has_value());
-  EXPECT_EQ(recon_gain_element->recon_gain_flag, DecodedUleb128(1));
+  EXPECT_EQ(recon_gain_element->recon_gain_flag, 1);
   EXPECT_THAT(recon_gain_element->recon_gain,
               testing::ElementsAreArray(kReconGainValues));
   EXPECT_EQ(labeled_frame.loudspeaker_layout_per_layer.size(), 2);
@@ -751,6 +813,27 @@ TEST_F(DownMixingModuleTest, OneLayerStereo) {
                          substream_id_to_expected_samples_,
                          input_label_to_samples_,
                          substream_id_to_substream_data_);
+}
+
+TEST_F(DownMixingModuleTest, ReturnsErrorWhenMissingInputChannels) {
+  // Configure a two-layer stereo down-mixer.
+  ConfigureInputChannel(kL2, {0});
+  ConfigureInputChannel(kR2, {0});
+  ConfigureOutputChannel({kL2}, {{0}});
+  ConfigureOutputChannel({kMono}, {{0}});
+  auto demixing_module = DemixingModule::CreateForDownMixingAndReconstruction(
+      {{kAudioElementId,
+        DemixingModule::DownmixingAndReconstructionConfig{
+            .user_labels = input_labels_,
+            .substream_id_to_labels = substream_id_to_labels_}}});
+  ASSERT_THAT(demixing_module, IsOk());
+
+  // Later, the L2 channel was missing.
+  input_label_to_samples_.erase(kL2);
+  EXPECT_THAT(demixing_module->DownMixSamplesToSubstreams(
+                  kAudioElementId, kIrrelevantDownMixingParams,
+                  input_label_to_samples_, substream_id_to_substream_data_),
+              Not(IsOk()));
 }
 
 TEST_F(DownMixingModuleTest, S2ToS1DownMixer) {
@@ -1386,6 +1469,64 @@ TEST_F(DemixingModuleTest, T2ToT4Demixer) {
   ConfiguredExpectedDemixingChannelFrame(kDemixedRtb4, {18000});
 
   TestLosslessDemixing(1);
+}
+
+TEST_F(DemixingModuleTest, S5ToS7DemixerFailsWhenBetaIsZero) {
+  input_labels_ = {kL7, kR7, kCentre, kLss7, kRss7, kLrs7, kRrs7};
+  const DownMixingParams kDownMixingParams = {.alpha = 0.866, .beta = 0.0};
+  ConfigureLosslessAudioFrame({kL5, kR5}, {{100}, {100}}, kDownMixingParams);
+  ConfigureLosslessAudioFrame({kLs5, kRs5}, {{7794}, {7794}},
+                              kDownMixingParams);
+  ConfigureLosslessAudioFrame({kCentre}, {{100}}, kDownMixingParams);
+  ConfigureLosslessAudioFrame({kLss7, kRss7}, {{1000}, {2000}},
+                              kDownMixingParams);
+
+  auto demixing_module = DemixingModule::CreateForDownMixingAndReconstruction(
+      {{kAudioElementId,
+        DemixingModule::DownmixingAndReconstructionConfig{
+            .user_labels = input_labels_,
+            .substream_id_to_labels = substream_id_to_labels_}}});
+  ASSERT_THAT(demixing_module, IsOk());
+  EXPECT_THAT(demixing_module->DemixDecodedAudioSamples(audio_frames_),
+              Not(IsOk()));
+}
+
+TEST_F(DemixingModuleTest, S3ToS5DemixerFailsWhenDeltaIsZero) {
+  input_labels_ = {kL5, kR5, kCentre, kLtf2, kRtf2};
+  const DownMixingParams kDownMixingParams = {.delta = 0.0, .w = 0.25};
+  ConfigureLosslessAudioFrame({kL3, kR3}, {{18660}, {28660}},
+                              kDownMixingParams);
+  ConfigureLosslessAudioFrame({kCentre}, {{100}}, kDownMixingParams);
+  ConfigureLosslessAudioFrame({kLtf3, kRtf3}, {{1000}, {2000}},
+                              kDownMixingParams);
+
+  auto demixing_module = DemixingModule::CreateForDownMixingAndReconstruction(
+      {{kAudioElementId,
+        DemixingModule::DownmixingAndReconstructionConfig{
+            .user_labels = input_labels_,
+            .substream_id_to_labels = substream_id_to_labels_}}});
+  ASSERT_THAT(demixing_module, IsOk());
+  EXPECT_THAT(demixing_module->DemixDecodedAudioSamples(audio_frames_),
+              Not(IsOk()));
+}
+
+TEST_F(DemixingModuleTest, T2ToT4DemixerFailsWhenGammaIsZero) {
+  input_labels_ = {kL5, kR5, kCentre, kLtf4, kRtf4};
+  const DownMixingParams kDownMixingParams = {.gamma = 0.0};
+  ConfigureLosslessAudioFrame({kL5, kR5}, {{100}, {100}}, kDownMixingParams);
+  ConfigureLosslessAudioFrame({kLs5, kRs5}, {{100}, {100}}, kDownMixingParams);
+  ConfigureLosslessAudioFrame({kCentre}, {{100}}, kDownMixingParams);
+  ConfigureLosslessAudioFrame({kLtf2, kRtf2}, {{8660}, {17320}},
+                              kDownMixingParams);
+
+  auto demixing_module = DemixingModule::CreateForDownMixingAndReconstruction(
+      {{kAudioElementId,
+        DemixingModule::DownmixingAndReconstructionConfig{
+            .user_labels = input_labels_,
+            .substream_id_to_labels = substream_id_to_labels_}}});
+  ASSERT_THAT(demixing_module, IsOk());
+  EXPECT_THAT(demixing_module->DemixDecodedAudioSamples(audio_frames_),
+              Not(IsOk()));
 }
 
 }  // namespace

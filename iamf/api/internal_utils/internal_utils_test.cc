@@ -19,28 +19,33 @@
 #include <string>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
+#include "absl/status/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/cli/wav_writer.h"
 #include "iamf/include/iamf_tools/iamf_decoder_factory.h"
 #include "iamf/include/iamf_tools/iamf_decoder_interface.h"
 #include "iamf/include/iamf_tools/iamf_tools_api_types.h"
 #include "iamf/obu/audio_frame.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
-#include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
 namespace {
 
+using ::absl_testing::IsOk;
 using api::IamfDecoderFactory;
 using api::IamfDecoderInterface;
 using api::OutputLayout;
+using ::testing::Not;
+
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 constexpr DecodedUleb128 kFirstCodecConfigId = 1;
 constexpr uint32_t kNumSamplesPerFrame = 8;
@@ -56,16 +61,16 @@ constexpr std::array<uint8_t, 16> kEightSampleAudioFrame = {
 
 std::vector<uint8_t> GenerateBasicDescriptorObus() {
   const IASequenceHeaderObu ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_configs;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_configs;
   AddLpcmCodecConfig(kFirstCodecConfigId, kNumSamplesPerFrame, kBitDepth,
                      kSampleRate, codec_configs);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
       codec_configs, audio_elements);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -87,7 +92,7 @@ TEST(SetUpAfterDescriptors, SetsWavWriterAndSampleBuffer) {
           bitstream.data(), bitstream.size());
   ASSERT_NE(decoder, nullptr);
   api::SelectedMix selected_mix;
-  ASSERT_TRUE(decoder->GetOutputMix(selected_mix).ok());
+  ASSERT_THAT(decoder->GetOutputMix(selected_mix), IsOk());
   ASSERT_THAT(selected_mix.output_layout,
               OutputLayout::kItu2051_SoundSystemA_0_2_0);
 
@@ -97,7 +102,7 @@ TEST(SetUpAfterDescriptors, SetsWavWriterAndSampleBuffer) {
       SetupAfterDescriptors(*decoder, GetAndCleanupOutputFileName("test.wav"),
                             wav_writer, reusable_sample_buffer);
 
-  EXPECT_TRUE(iamf_status.ok());
+  EXPECT_THAT(iamf_status, IsOk());
   constexpr int kSampleSizeBytesFor16Bit = 2;
   constexpr int kNumChannels = 2;
   EXPECT_EQ(wav_writer->bit_depth(), kSampleSizeBytesFor16Bit * 8);
@@ -121,7 +126,7 @@ TEST(SetUpAfterDescriptors, FailsWithInvalidWavWriter) {
   const std::string kBadFileName = "";
   auto iamf_status = SetupAfterDescriptors(*decoder, kBadFileName, wav_writer,
                                            reusable_sample_buffer);
-  EXPECT_FALSE(iamf_status.ok());
+  EXPECT_THAT(iamf_status, Not(IsOk()));
 }
 
 TEST(DumpPendingTemporalUnitsToWav, SucceedsWithNoTemporalUnits) {
@@ -135,15 +140,15 @@ TEST(DumpPendingTemporalUnitsToWav, SucceedsWithNoTemporalUnits) {
   ASSERT_NE(decoder, nullptr);
   std::unique_ptr<WavWriter> wav_writer;
   std::vector<uint8_t> reusable_sample_buffer;
-  ASSERT_TRUE(SetupAfterDescriptors(*decoder,
-                                    GetAndCleanupOutputFileName("test.wav"),
-                                    wav_writer, reusable_sample_buffer)
-                  .ok());
+  ASSERT_THAT(
+      SetupAfterDescriptors(*decoder, GetAndCleanupOutputFileName("test.wav"),
+                            wav_writer, reusable_sample_buffer),
+      IsOk());
   int32_t num_temporal_units_processed;
   auto iamf_status =
       DumpPendingTemporalUnitsToWav(*decoder, reusable_sample_buffer,
                                     *wav_writer, num_temporal_units_processed);
-  EXPECT_TRUE(iamf_status.ok());
+  EXPECT_THAT(iamf_status, IsOk());
   EXPECT_EQ(num_temporal_units_processed, 0);
 }
 
@@ -158,29 +163,31 @@ TEST(DumpPendingTemporalUnitsToWav,
           bitstream.data(), bitstream.size());
   std::unique_ptr<WavWriter> wav_writer;
   std::vector<uint8_t> reusable_sample_buffer;
-  ASSERT_TRUE(SetupAfterDescriptors(*decoder,
-                                    GetAndCleanupOutputFileName("test.wav"),
-                                    wav_writer, reusable_sample_buffer)
-                  .ok());
+  ASSERT_THAT(
+      SetupAfterDescriptors(*decoder, GetAndCleanupOutputFileName("test.wav"),
+                            wav_writer, reusable_sample_buffer),
+      IsOk());
 
   AudioFrameObu audio_frame(ObuHeader(), kFirstSubstreamId,
                             kEightSampleAudioFrame);
   std::vector<uint8_t> temporal_unit = SerializeObusExpectOk({&audio_frame});
 
   // Decode the first temporal unit.
-  EXPECT_TRUE(decoder->Decode(temporal_unit.data(), temporal_unit.size()).ok());
+  EXPECT_THAT(decoder->Decode(temporal_unit.data(), temporal_unit.size()),
+              IsOk());
   int32_t num_temporal_units_processed;
   auto iamf_status_first_unit =
       DumpPendingTemporalUnitsToWav(*decoder, reusable_sample_buffer,
                                     *wav_writer, num_temporal_units_processed);
-  EXPECT_TRUE(iamf_status_first_unit.ok());
+  EXPECT_THAT(iamf_status_first_unit, IsOk());
   EXPECT_EQ(num_temporal_units_processed, 1);
   // Decode another temporal unit.
-  EXPECT_TRUE(decoder->Decode(temporal_unit.data(), temporal_unit.size()).ok());
+  EXPECT_THAT(decoder->Decode(temporal_unit.data(), temporal_unit.size()),
+              IsOk());
   auto iamf_status_second_unit =
       DumpPendingTemporalUnitsToWav(*decoder, reusable_sample_buffer,
                                     *wav_writer, num_temporal_units_processed);
-  EXPECT_TRUE(iamf_status_second_unit.ok());
+  EXPECT_THAT(iamf_status_second_unit, IsOk());
   EXPECT_EQ(num_temporal_units_processed, 1);
 }
 
@@ -194,23 +201,25 @@ TEST(DumpPendingTemporalUnitsToWav, SucceedsWithVariousTemporalUnitsAtOnce) {
           bitstream.data(), bitstream.size());
   std::unique_ptr<WavWriter> wav_writer;
   std::vector<uint8_t> reusable_sample_buffer;
-  ASSERT_TRUE(SetupAfterDescriptors(*decoder,
-                                    GetAndCleanupOutputFileName("test.wav"),
-                                    wav_writer, reusable_sample_buffer)
-                  .ok());
+  ASSERT_THAT(
+      SetupAfterDescriptors(*decoder, GetAndCleanupOutputFileName("test.wav"),
+                            wav_writer, reusable_sample_buffer),
+      IsOk());
 
   AudioFrameObu audio_frame(ObuHeader(), kFirstSubstreamId,
                             kEightSampleAudioFrame);
   std::vector<uint8_t> temporal_unit = SerializeObusExpectOk({&audio_frame});
 
   // Decode the first temporal unit.
-  EXPECT_TRUE(decoder->Decode(temporal_unit.data(), temporal_unit.size()).ok());
-  EXPECT_TRUE(decoder->Decode(temporal_unit.data(), temporal_unit.size()).ok());
+  EXPECT_THAT(decoder->Decode(temporal_unit.data(), temporal_unit.size()),
+              IsOk());
+  EXPECT_THAT(decoder->Decode(temporal_unit.data(), temporal_unit.size()),
+              IsOk());
   int32_t num_temporal_units_processed;
   auto iamf_status =
       DumpPendingTemporalUnitsToWav(*decoder, reusable_sample_buffer,
                                     *wav_writer, num_temporal_units_processed);
-  EXPECT_TRUE(iamf_status.ok());
+  EXPECT_THAT(iamf_status, IsOk());
   EXPECT_EQ(num_temporal_units_processed, 2);
 }
 

@@ -18,16 +18,20 @@
 #include <vector>
 
 #include "absl/status/status_matchers.h"
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
 #include "iamf/cli/tests/cli_test_utils.h"
-#include "iamf/obu/audio_element.h"
+#include "iamf/obu/ambisonics_config.h"
 #include "iamf/obu/mix_presentation.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 namespace iamf_tools {
 namespace {
+
+using ::absl_testing::IsOk;
 
 using enum ChannelLabel::Label;
 
@@ -54,38 +58,22 @@ const Layout k7_1_2Layout = {
     .specific_layout =
         LoudspeakersSsConventionLayout{.sound_system = kSoundSystem10_2_7_0}};
 
-const AmbisonicsConfig kFullZerothOrderAmbisonicsConfig = {
-    .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeMono,
-    .ambisonics_config = AmbisonicsMonoConfig{.output_channel_count = 1,
-                                              .substream_count = 1,
-                                              .channel_mapping = {0}}};
+const AmbisonicsConfig kFullZerothOrderAmbisonicsConfig =
+    MakeFullOrderAmbisonicsMonoConfig(0);
 const std::vector<DecodedUleb128> kFullZerothOrderAudioSubstreamIds = {0};
 
-const AmbisonicsConfig kFullFirstOrderAmbisonicsConfig = {
-    .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeMono,
-    .ambisonics_config = AmbisonicsMonoConfig{.output_channel_count = 4,
-                                              .substream_count = 4,
-                                              .channel_mapping = {0, 1, 2, 3}}};
+const AmbisonicsConfig kFullFirstOrderAmbisonicsConfig =
+    MakeFullOrderAmbisonicsMonoConfig(1);
 const std::vector<DecodedUleb128> kFullFirstOrderAudioSubstreamIds = {0, 1, 2,
                                                                       3};
 
-const AmbisonicsConfig kFullThirdOrderAmbisonicsConfig = {
-    .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeMono,
-    .ambisonics_config =
-        AmbisonicsMonoConfig{.output_channel_count = 16,
-                             .substream_count = 16,
-                             .channel_mapping = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-                                                 10, 11, 12, 13, 14, 15}}};
+const AmbisonicsConfig kFullThirdOrderAmbisonicsConfig =
+    MakeFullOrderAmbisonicsMonoConfig(3);
 const std::vector<DecodedUleb128> kFullThirdOrderAudioSubstreamIds = {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 
-const AmbisonicsConfig kFullFourthOrderAmbisonicsConfig = {
-    .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeMono,
-    .ambisonics_config = AmbisonicsMonoConfig{
-        .output_channel_count = 25,
-        .substream_count = 25,
-        .channel_mapping = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
-                            13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}}};
+const AmbisonicsConfig kFullFourthOrderAmbisonicsConfig =
+    MakeFullOrderAmbisonicsMonoConfig(4);
 const std::vector<DecodedUleb128> kFullFourthOrderAudioSubstreamIds = {
     0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
     13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
@@ -174,12 +162,13 @@ TEST(CreateFromAmbisonicsConfig, DoesNotSupportBinauralOutput) {
 // =========== Mixed-order ambisonics mono config ===========
 
 TEST(CreateFromAmbisonicsConfig, SupportsMixedFirstOrderAmbisonics) {
+  auto mono_config = AmbisonicsMonoConfig::Create(
+      /*substream_count=*/3,
+      /*channel_mapping=*/{
+          0, AmbisonicsMonoConfig::kInactiveAmbisonicsChannelNumber, 1, 2});
+  ASSERT_THAT(mono_config, IsOk());
   const AmbisonicsConfig kMixedFirstOrderAmbisonicsConfig = {
-      .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeMono,
-      .ambisonics_config =
-          AmbisonicsMonoConfig{.output_channel_count = 4,
-                               .substream_count = 3,
-                               .channel_mapping = {0, 255, 1, 2}}};
+      .ambisonics_config = *mono_config};
   const std::vector<DecodedUleb128> kMixedFirstOrderAudioSubstreamIds = {0, 1,
                                                                          2};
   const SubstreamIdLabelsMap kMixedFirstOrderSubstreamIdToLabels = {
@@ -223,13 +212,14 @@ const std::vector<int16_t> kNegativeEpsilonIdentityFoa =
      kMaxGain * -1};
 
 TEST(CreateFromAmbisonicsConfig, Projection) {
-  const AmbisonicsConfig kAmbisonicsProjectionConfig = {
-      .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeProjection,
-      .ambisonics_config =
-          AmbisonicsProjectionConfig{.output_channel_count = 4,
-                                     .substream_count = 4,
-                                     .coupled_substream_count = 0,
-                                     .demixing_matrix = kEpsilonIdentityFoa}};
+  const auto ambisonics_config = AmbisonicsProjectionConfig::Create(
+      /*output_channel_count=*/4,
+      /*substream_count=*/4,
+      /*coupled_substream_count=*/0,
+      /*demixing_matrix=*/kEpsilonIdentityFoa);
+  ASSERT_THAT(ambisonics_config, IsOk());
+  const AmbisonicsConfig kAmbisonicsProjectionConfig = {.ambisonics_config =
+                                                            *ambisonics_config};
   const std::vector<DecodedUleb128> kFirstOrderAudioSubstreamIds = {0, 1, 2, 3};
   const SubstreamIdLabelsMap kFirstOrderSubstreamIdToLabels = {
       {0, {kA0}}, {1, {kA1}}, {2, {kA2}}, {3, {kA3}}};
@@ -243,13 +233,14 @@ TEST(CreateFromAmbisonicsConfig, Projection) {
 
 TEST(CreateFromAmbisonicsConfig,
      SupportsAmbisonicsProjectionConfigWithCoupledSubstreams) {
-  const AmbisonicsConfig kAmbisonicsProjectionConfig = {
-      .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeProjection,
-      .ambisonics_config =
-          AmbisonicsProjectionConfig{.output_channel_count = 4,
-                                     .substream_count = 2,
-                                     .coupled_substream_count = 2,
-                                     .demixing_matrix = kEpsilonIdentityFoa}};
+  const auto ambisonics_config = AmbisonicsProjectionConfig::Create(
+      /*output_channel_count=*/4,
+      /*substream_count=*/2,
+      /*coupled_substream_count=*/2,
+      /*demixing_matrix=*/kEpsilonIdentityFoa);
+  ASSERT_THAT(ambisonics_config, IsOk());
+  const AmbisonicsConfig kAmbisonicsProjectionConfig = {.ambisonics_config =
+                                                            *ambisonics_config};
   const std::vector<DecodedUleb128> kFirstOrderAudioSubstreamIds = {0, 1};
   const SubstreamIdLabelsMap kFirstOrderSubstreamIdToLabels = {{0, {kA0, kA1}},
                                                                {1, {kA2, kA3}}};
@@ -269,14 +260,14 @@ TEST(CreateFromAmbisonicsConfig, SupportedMixedOrderProjectionConfig) {
       /* Channel 0: */ kMaxGain, 0,        0, 0,
       /* Channel 1: */ 0,        kMaxGain, 0, 0,
       /* Channel 2: */ 0,        0,        0, kMaxGain};
-
-  const AmbisonicsConfig kAmbisonicsProjectionConfig = {
-      .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeProjection,
-      .ambisonics_config =
-          AmbisonicsProjectionConfig{.output_channel_count = 4,
-                                     .substream_count = 3,
-                                     .coupled_substream_count = 0,
-                                     .demixing_matrix = kNearIdentityMixedFoa}};
+  const auto ambisonics_config = AmbisonicsProjectionConfig::Create(
+      /*output_channel_count=*/4,
+      /*substream_count=*/3,
+      /*coupled_substream_count=*/0,
+      /*demixing_matrix=*/kNearIdentityMixedFoa);
+  ASSERT_THAT(ambisonics_config, IsOk());
+  const AmbisonicsConfig kAmbisonicsProjectionConfig = {.ambisonics_config =
+                                                            *ambisonics_config};
   const std::vector<DecodedUleb128> kFirstOrderAudioSubstreamIds = {0, 1, 2};
   const SubstreamIdLabelsMap kFirstOrderSubstreamIdToLabels = {
       {0, {kA0}}, {1, {kA1}}, {2, {kA3}}};
@@ -308,20 +299,25 @@ TEST(RenderFrames, AcnZeroIsSymmetric) {
 }
 
 TEST(RenderFrames, UsesDemixingMatrix) {
+  const auto ambisonics_projection_config_identity =
+      AmbisonicsProjectionConfig::Create(
+          /*output_channel_count=*/4,
+          /*substream_count=*/4,
+          /*coupled_substream_count=*/0,
+          /*demixing_matrix=*/kEpsilonIdentityFoa);
+  ASSERT_THAT(ambisonics_projection_config_identity, IsOk());
   const AmbisonicsConfig kAmbisonicsProjectionConfigIdentity = {
-      .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeProjection,
-      .ambisonics_config =
-          AmbisonicsProjectionConfig{.output_channel_count = 4,
-                                     .substream_count = 4,
-                                     .coupled_substream_count = 0,
-                                     .demixing_matrix = kEpsilonIdentityFoa}};
+      .ambisonics_config = *ambisonics_projection_config_identity};
+  const auto ambisonics_projection_config_identity_inverse =
+      AmbisonicsProjectionConfig::Create(
+          /*output_channel_count=*/4,
+          /*substream_count=*/4,
+          /*coupled_substream_count=*/0,
+          /*demixing_matrix=*/kNegativeEpsilonIdentityFoa);
+  ASSERT_THAT(ambisonics_projection_config_identity_inverse, IsOk());
   const AmbisonicsConfig kAmbisonicsProjectionConfigIdentityInverse = {
-      .ambisonics_mode = AmbisonicsConfig::kAmbisonicsModeProjection,
-      .ambisonics_config = AmbisonicsProjectionConfig{
-          .output_channel_count = 4,
-          .substream_count = 4,
-          .coupled_substream_count = 0,
-          .demixing_matrix = kNegativeEpsilonIdentityFoa}};
+      .ambisonics_config = *ambisonics_projection_config_identity_inverse};
+
   const std::vector<DecodedUleb128> kFirstOrderAudioSubstreamIds = {0, 1, 2, 3};
   const SubstreamIdLabelsMap kFirstOrderSubstreamIdToLabels = {
       {0, {kA0}}, {1, {kA1}}, {2, {kA2}}, {3, {kA3}}};

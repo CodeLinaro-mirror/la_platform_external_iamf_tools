@@ -12,17 +12,15 @@
 
 #include "iamf/include/iamf_tools/iamf_decoder_factory.h"
 
-#include <array>
 #include <cstdint>
 #include <list>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/include/iamf_tools/iamf_tools_api_types.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
 #include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_header.h"
@@ -31,6 +29,10 @@
 namespace {
 
 using ::iamf_tools::DecodedUleb128;
+
+using CodecConfigsById = iamf_tools::DescriptorObus::CodecConfigsById;
+using AudioElementsById = iamf_tools::DescriptorObus::AudioElementsById;
+using MixPresentationObus = iamf_tools::DescriptorObus::MixPresentationObus;
 
 constexpr DecodedUleb128 kFirstCodecConfigId = 1;
 constexpr uint32_t kNumSamplesPerFrame = 8;
@@ -44,14 +46,12 @@ constexpr DecodedUleb128 kCommonParameterRate = kSampleRate;
 
 std::vector<uint8_t> GenerateBasicDescriptorObus() {
   const iamf_tools::IASequenceHeaderObu ia_sequence_header(
-      iamf_tools::ObuHeader(), iamf_tools::IASequenceHeaderObu::kIaCode,
-      iamf_tools::ProfileVersion::kIamfSimpleProfile,
+      iamf_tools::ObuHeader(), iamf_tools::ProfileVersion::kIamfSimpleProfile,
       iamf_tools::ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, iamf_tools::CodecConfigObu> codec_configs;
+  CodecConfigsById codec_configs;
   AddLpcmCodecConfig(kFirstCodecConfigId, kNumSamplesPerFrame, kBitDepth,
                      kSampleRate, codec_configs);
-  absl::flat_hash_map<DecodedUleb128, iamf_tools::AudioElementWithData>
-      audio_elements;
+  AudioElementsById audio_elements;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
       codec_configs, audio_elements);
@@ -84,6 +84,22 @@ TEST(Create, SucceedsWithSimpleSettings) {
   EXPECT_NE(decoder, nullptr);
 }
 
+TEST(Create, SucceedsWithBinauralOutput) {
+  IamfDecoderFactory::Settings settings = {
+      .requested_mix = {.output_layout =
+                            iamf_tools::api::OutputLayout::kIAMF_Binaural},
+      .channel_ordering = iamf_tools::api::ChannelOrdering::kIamfOrdering,
+      .requested_profile_versions =
+          {iamf_tools::api::ProfileVersion::kIamfSimpleProfile,
+           iamf_tools::api::ProfileVersion::kIamfBaseProfile,
+           iamf_tools::api::ProfileVersion::kIamfBaseEnhancedProfile},
+      .requested_output_sample_type =
+          iamf_tools::api::OutputSampleType::kInt32LittleEndian,
+  };
+  auto decoder = IamfDecoderFactory::Create(settings);
+  EXPECT_NE(decoder, nullptr);
+}
+
 TEST(Create, SucceedsWithEmptySettings) {
   auto decoder = IamfDecoderFactory::Create({});
   EXPECT_NE(decoder, nullptr);
@@ -94,6 +110,24 @@ TEST(CreateFromDescriptors, SucceedsWithSimpleSettings) {
       .requested_mix =
           {.output_layout =
                iamf_tools::api::OutputLayout::kItu2051_SoundSystemA_0_2_0},
+      .channel_ordering = iamf_tools::api::ChannelOrdering::kIamfOrdering,
+      .requested_profile_versions =
+          {iamf_tools::api::ProfileVersion::kIamfSimpleProfile,
+           iamf_tools::api::ProfileVersion::kIamfBaseProfile,
+           iamf_tools::api::ProfileVersion::kIamfBaseEnhancedProfile},
+      .requested_output_sample_type =
+          iamf_tools::api::OutputSampleType::kInt32LittleEndian,
+  };
+  auto descriptors = GenerateBasicDescriptorObus();
+  auto decoder = IamfDecoderFactory::CreateFromDescriptors(
+      settings, descriptors.data(), descriptors.size());
+  EXPECT_NE(decoder, nullptr);
+}
+
+TEST(CreateFromDescriptors, SucceedsWithBinauralOutput) {
+  IamfDecoderFactory::Settings settings = {
+      .requested_mix = {.output_layout =
+                            iamf_tools::api::OutputLayout::kIAMF_Binaural},
       .channel_ordering = iamf_tools::api::ChannelOrdering::kIamfOrdering,
       .requested_profile_versions =
           {iamf_tools::api::ProfileVersion::kIamfSimpleProfile,

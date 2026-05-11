@@ -45,9 +45,9 @@ struct CodecConfig {
   };
 
   template <typename Sink>
-  friend void AbslStringify(Sink& sink, const CodecId& codec_id) {
+  friend void AbslStringify(Sink& sink, const CodecId& id) {
     std::string human_readable_codec_id;
-    switch (codec_id) {
+    switch (id) {
       case kCodecIdOpus:
         human_readable_codec_id = "Opus";
         break;
@@ -65,7 +65,7 @@ struct CodecConfig {
         break;
     }
 
-    sink.Append(absl::StrCat("0x", absl::Hex(codec_id, absl::kZeroPad8), " ( ",
+    sink.Append(absl::StrCat("0x", absl::Hex(id, absl::kZeroPad8), " ( ",
                              human_readable_codec_id, " )"));
   }
 
@@ -210,7 +210,9 @@ class CodecConfigObu : public ObuBase {
 
   // Used only by the factory `CreateFromBuffer` function.
   explicit CodecConfigObu(const ObuHeader& header)
-      : CodecConfigObu(header, DecodedUleb128(), CodecConfig(), 0, 0, 0) {}
+      : CodecConfigObu(header, /*codec_config_id=*/0, CodecConfig(),
+                       /*output_sample_rate=*/0, /*input_sample_rate=*/0,
+                       /*bit_depth_to_measure_loudness=*/0) {}
 
   // Fields in the OBU as per the IAMF specification.
   DecodedUleb128 codec_config_id_;

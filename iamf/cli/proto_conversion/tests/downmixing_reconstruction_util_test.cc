@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/log/absl_check.h"
+#include "absl/log/check.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "gmock/gmock.h"
@@ -23,6 +25,7 @@
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/proto/audio_frame.pb.h"
 #include "iamf/cli/proto/user_metadata.pb.h"
 #include "iamf/obu/audio_element.h"
@@ -41,17 +44,27 @@ using ProtoAudioFrameObuMetadata =
     ::iamf_tools_cli_proto::AudioFrameObuMetadata;
 using ProtoChannelMetadata = ::iamf_tools_cli_proto::ChannelMetadata;
 using ProtoChannelLabel = ::iamf_tools_cli_proto::ChannelLabel;
+using AudioElementsById = DescriptorObus::AudioElementsById;
 
 // Helper function to make an AudioElementWithData.
 AudioElementWithData MakeAudioElement(
     DecodedUleb128 audio_element_id,
     const SubstreamIdLabelsMap& substream_id_to_labels = {},
     const LabelGainMap& label_to_output_gain = {}) {
+  std::vector<DecodedUleb128> audio_substream_ids;
+  for (const auto& [substream_id, labels] : substream_id_to_labels) {
+    audio_substream_ids.push_back(substream_id);
+  }
+
+  auto obu = AudioElementObu::CreateForExtension(
+      ObuHeader(), audio_element_id,
+      AudioElementObu::AudioElementType::kAudioElementEndReserved,
+      /*reserved=*/0,
+      /*codec_config_id=*/0, audio_substream_ids, {});
+  ABSL_CHECK_OK(obu);
+
   return {
-      .obu = AudioElementObu(ObuHeader(), audio_element_id,
-                             AudioElementObu::kAudioElementChannelBased,
-                             /*reserved=*/0,
-                             /*codec_config_id=*/0),
+      .obu = *std::move(obu),
       .substream_id_to_labels = substream_id_to_labels,
       .label_to_output_gain = label_to_output_gain,
   };
@@ -90,7 +103,7 @@ TEST(CreateAudioElementIdToDemixingMetadata,
   *user_metadata.add_audio_frame_metadata() =
       MakeAudioFrameObuMetadata(user_id, {});
   const DecodedUleb128 audio_element_id = 1;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
   audio_elements.emplace(audio_element_id, MakeAudioElement(audio_element_id));
 
   absl::StatusOr<absl::flat_hash_map<
@@ -108,7 +121,7 @@ TEST(CreateAudioElementIdToDemixingMetadata, MustHaveConvertibleLabels) {
   *user_metadata.add_audio_frame_metadata() = MakeAudioFrameObuMetadata(
       element_id, {{1, ProtoChannelLabel::CHANNEL_LABEL_L_2},
                    {2, ProtoChannelLabel::CHANNEL_LABEL_L_2}});
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
   audio_elements.emplace(element_id, MakeAudioElement(element_id));
 
   absl::StatusOr<absl::flat_hash_map<
@@ -126,7 +139,7 @@ TEST(CreateAudioElementIdToDemixingMetadata, SucceedsWithValidInputs) {
   *user_metadata.add_audio_frame_metadata() = MakeAudioFrameObuMetadata(
       element_id, {{1, ProtoChannelLabel::CHANNEL_LABEL_L_2},
                    {2, ProtoChannelLabel::CHANNEL_LABEL_R_2}});
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
   audio_elements.emplace(element_id, MakeAudioElement(element_id));
 
   absl::StatusOr<absl::flat_hash_map<
@@ -144,7 +157,7 @@ TEST(CreateAudioElementIdToDemixingMetadata,
   *user_metadata.add_audio_frame_metadata() = MakeAudioFrameObuMetadata(
       element_id, {{1, ProtoChannelLabel::CHANNEL_LABEL_L_2},
                    {2, ProtoChannelLabel::CHANNEL_LABEL_R_2}});
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
   // Arbitrary values in the `substream_id_to_labels` and `label_to_output_gain`
   SubstreamIdLabelsMap substream_id_to_labels = {
       {34, {ChannelLabel::Label::kA11}},

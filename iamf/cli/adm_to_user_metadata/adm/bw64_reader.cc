@@ -64,8 +64,8 @@ absl::Status ReadRiffChunk(std::istream& buffer) {
 
 // Reads the chunk data of the WAV file. It returns a vector containing the name
 // of WAV header such as "fmt " and the corresponding and data size.
-std::pair<std::vector<char>, size_t> ReadChunkHeader(std::istream& buffer) {
-  std::pair<std::vector<char>, size_t> chunk_header;
+std::pair<std::vector<char>, int64_t> ReadChunkHeader(std::istream& buffer) {
+  std::pair<std::vector<char>, int64_t> chunk_header;
   chunk_header.first.resize(Bw64Reader::kChunkNameSize);
   if (buffer.read(chunk_header.first.data(), Bw64Reader::kChunkNameSize) &&
       buffer.read(reinterpret_cast<char*>(&chunk_header.second),
@@ -89,7 +89,7 @@ Bw64Reader::ChunksOffsetMap CreateChunksOffsetMap(std::istream& buffer) {
     }
     size_t current_file_pointer = buffer.tellg();
     chunks_offset_map[std::string(chunk_id.begin(), chunk_id.end())] = {
-        chunk_size, current_file_pointer - kExtraOffset};
+        static_cast<size_t>(chunk_size), current_file_pointer - kExtraOffset};
     const std::streamoff chunk_realtive_offset = chunk_size + (chunk_size & 1);
     buffer.seekg(chunk_realtive_offset, std::ios::cur);
   }
@@ -135,11 +135,28 @@ absl::StatusOr<std::string> ReadAxml(
   }
 
   const size_t axml_size = axml_chunk_info->size;
-  std::vector<char> axml_data(axml_size);
+  // The technical limit for a RIFF chunk is ~4GB (and up to 16 Exabytes using
+  // the BW64 ds64 extension). However, to prevent unreasonable memory
+  // consumption, we impose a more realistic maximum limit of 256 MB.
+  static constexpr size_t kMaxAxmlSize = 256 * 1024 * 1024;
+  if (axml_size > kMaxAxmlSize) {
+    return absl::InvalidArgumentError("axml chunk size exceeds maximum limit.");
+  }
+
   buffer.clear();
+  buffer.seekg(0, std::ios::end);
+  const std::streamoff file_size = buffer.tellg();
 
   const std::streamoff axml_data_position =
       axml_chunk_info->offset + Bw64Reader::kChunkHeaderOffset;
+
+  if (axml_data_position + static_cast<std::streamoff>(axml_size) > file_size) {
+    return absl::InvalidArgumentError(
+        "axml chunk size is too large for the file.");
+  }
+
+  std::vector<char> axml_data(axml_size);
+  buffer.clear();
   buffer.seekg(axml_data_position);
   buffer.read(axml_data.data(), axml_size);
 

@@ -24,6 +24,8 @@
 #include <utility>
 #include <vector>
 
+#include "absl/algorithm/container.h"
+#include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/absl_check.h"
@@ -44,6 +46,7 @@
 #include "iamf/cli/codec/lpcm_encoder.h"
 #include "iamf/cli/codec/opus_encoder.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
 #include "iamf/cli/parameters_manager.h"
 #include "iamf/cli/proto/audio_frame.pb.h"
@@ -57,6 +60,7 @@
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
+#include "iamf/obu/substream_channel_count.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/repeated_ptr_field.h"
 
@@ -68,34 +72,34 @@ constexpr bool kValidateCodecDelay = true;
 
 absl::Status InitializeEncoder(
     const iamf_tools_cli_proto::CodecConfig& codec_config_metadata,
-    const CodecConfigObu& codec_config, int num_channels,
+    const CodecConfigObu& codec_config, SubstreamChannelCount channel_count,
     std::unique_ptr<EncoderBase>& encoder, bool validate_codec_delay,
     int substream_id = 0) {
   switch (codec_config.GetCodecConfig().codec_id) {
     using enum CodecConfig::CodecId;
     case kCodecIdLpcm:
-      encoder = std::make_unique<LpcmEncoder>(codec_config, num_channels);
+      encoder = std::make_unique<LpcmEncoder>(codec_config, channel_count);
       break;
     case kCodecIdOpus: {
       auto opus_encoder_settings = CreateOpusEncoderSettings(
           codec_config_metadata.decoder_config_opus().opus_encoder_metadata(),
-          num_channels, substream_id);
+          channel_count, substream_id);
       if (!opus_encoder_settings.ok()) {
         return opus_encoder_settings.status();
       }
       encoder = std::make_unique<OpusEncoder>(*opus_encoder_settings,
-                                              codec_config, num_channels);
+                                              codec_config, channel_count);
       break;
     }
     case kCodecIdAacLc:
       encoder = std::make_unique<AacEncoder>(
           codec_config_metadata.decoder_config_aac().aac_encoder_metadata(),
-          codec_config, num_channels);
+          codec_config, channel_count);
       break;
     case kCodecIdFlac:
       encoder = std::make_unique<FlacEncoder>(
           codec_config_metadata.decoder_config_flac().flac_encoder_metadata(),
-          codec_config, num_channels);
+          codec_config, channel_count);
       break;
     default:
       return absl::InvalidArgumentError(absl::StrCat(
@@ -115,7 +119,10 @@ absl::Status GetEncodingDataAndInitializeEncoders(
         substream_id_to_encoder) {
   for (const auto& [substream_id, labels] :
        audio_element_with_data.substream_id_to_labels) {
-    const int num_channels = static_cast<int>(labels.size());
+    const auto channel_count = SubstreamChannelCount::Create(labels.size());
+    if (!channel_count.ok()) {
+      return channel_count.status();
+    }
     const CodecConfigObu& codec_config_obu =
         *audio_element_with_data.codec_config;
     auto codec_config_metadata_iter =
@@ -127,7 +134,7 @@ absl::Status GetEncodingDataAndInitializeEncoders(
     }
 
     RETURN_IF_NOT_OK(InitializeEncoder(codec_config_metadata_iter->second,
-                                       codec_config_obu, num_channels,
+                                       codec_config_obu, *channel_count,
                                        substream_id_to_encoder[substream_id],
                                        kValidateCodecDelay, substream_id));
   }
@@ -183,12 +190,13 @@ absl::Status GetNumSamplesToPadAtEndAndValidate(
 }
 
 absl::Status InitializeSubstreamData(
+    uint32_t global_samples_to_delay,
     const SubstreamIdLabelsMap& substream_id_to_labels,
-    const absl::flat_hash_map<uint32_t, std::unique_ptr<EncoderBase>>&
-        substream_id_to_encoder,
     const size_t num_samples_per_frame,
     bool user_samples_to_trim_at_start_includes_codec_delay,
     const uint32_t user_samples_to_trim_at_start,
+    const absl::flat_hash_map<uint32_t, std::unique_ptr<EncoderBase>>&
+        substream_id_to_encoder,
     absl::flat_hash_map<uint32_t, SubstreamData>&
         substream_id_to_substream_data) {
   // Validate user start trim is correct; it depends on the encoder. Insert
@@ -197,17 +205,9 @@ absl::Status InitializeSubstreamData(
   // samples will occur later to keep trimming logic in one place as much as
   // possible.
   for (const auto& [substream_id, labels] : substream_id_to_labels) {
-    const auto encoder_iter = substream_id_to_encoder.find(substream_id);
-    if (encoder_iter == substream_id_to_encoder.end()) {
-      return absl::InvalidArgumentError(absl::StrCat(
-          "Failed to find encoder for substream ID= ", substream_id));
-    }
-
-    uint32_t encoder_required_samples_to_delay =
-        encoder_iter->second->GetNumberOfSamplesToDelayAtStart();
     if (user_samples_to_trim_at_start_includes_codec_delay) {
       MAYBE_RETURN_IF_NOT_OK(ValidateUserStartTrimIncludesCodecDelay(
-          user_samples_to_trim_at_start, encoder_required_samples_to_delay));
+          user_samples_to_trim_at_start, global_samples_to_delay));
     }
 
     // Initialize a `SubstreamData` with virtual samples for any delay
@@ -216,17 +216,30 @@ absl::Status InitializeSubstreamData(
     const auto& [substream_data_iter, inserted] =
         substream_id_to_substream_data.emplace(
             substream_id,
-            SubstreamData{.substream_id = substream_id,
-                          .frames_in_obu = SubstreamFrames<InternalSampleType>(
-                              num_channels, num_samples_per_frame),
-                          .frames_to_encode = SubstreamFrames<int32_t>(
-                              num_channels, num_samples_per_frame),
-                          .output_gains_linear = {},
-                          .num_samples_to_trim_at_end = 0,
-                          .num_samples_to_trim_at_start =
-                              encoder_required_samples_to_delay});
-    substream_data_iter->second.frames_in_obu.PadZeros(
-        encoder_required_samples_to_delay);
+            SubstreamData{
+                .substream_id = substream_id,
+                .frames_in_obu = SubstreamFrames<InternalSampleType>(
+                    num_channels, num_samples_per_frame),
+                .frames_to_encode = SubstreamFrames<int32_t>(
+                    num_channels, num_samples_per_frame),
+                .output_gains_linear = {},
+                .num_samples_to_trim_at_end = 0,
+                .num_samples_to_trim_at_start = global_samples_to_delay});
+    // Pad zeroes in the OBU domain for the worst-case codec delay.
+    substream_data_iter->second.frames_in_obu.PadZeros(global_samples_to_delay);
+
+    // In multi-codec streams, some codecs could have a smaller delay than the
+    // worst-case codec. In this insert additional padded zeroes in the encode
+    // domain, to keep them aligned.
+    const auto encoder_it = substream_id_to_encoder.find(substream_id);
+    if (encoder_it == substream_id_to_encoder.end()) {
+      return absl::InternalError("Encoder not found for substream_id");
+    }
+    const auto substream_codec_delay =
+        encoder_it->second->GetNumberOfSamplesToDelayAtStart();
+    ABSL_CHECK_GE(global_samples_to_delay, substream_codec_delay);
+    substream_data_iter->second.frames_to_encode.PadZeros(
+        global_samples_to_delay - substream_codec_delay);
   }
 
   return absl::OkStatus();
@@ -491,7 +504,7 @@ absl::Status MaybeEncodeFramesForAudioElement(
           absl::WrapUnique(new AudioFrameWithData{
               .obu = AudioFrameObu(
                   {
-                      .obu_trimming_status_flag =
+                      .type_specific_flag =
                           (frame_samples_to_trim_at_end != 0 ||
                            frame_samples_to_trim_at_start != 0),
                       .num_samples_to_trim_at_end =
@@ -570,7 +583,7 @@ absl::Status ApplyUserTrimForFrame(const bool from_start,
   if (num_samples_trimmed_in_obu > frame_samples_to_trim) {
     return absl::InvalidArgumentError(
         absl::StrCat("More samples were trimmed from the ", start_or_end_string,
-                     "than expected: (", num_samples_trimmed_in_obu, " vs ",
+                     " than expected: (", num_samples_trimmed_in_obu, " vs ",
                      frame_samples_to_trim, ")"));
   }
 
@@ -610,14 +623,14 @@ absl::Status ValidateAndApplyUserTrimming(
       /*from_start=*/true, num_samples_in_frame,
       trimming_state.user_samples_left_to_trim_at_start,
       audio_frame.obu.header_.num_samples_to_trim_at_start,
-      audio_frame.obu.header_.obu_trimming_status_flag));
+      audio_frame.obu.header_.type_specific_flag));
 
   if (is_last_frame) {
     RETURN_IF_NOT_OK(ApplyUserTrimForFrame(
         /*from_start=*/false, num_samples_in_frame,
         trimming_state.user_samples_left_to_trim_at_end,
         audio_frame.obu.header_.num_samples_to_trim_at_end,
-        audio_frame.obu.header_.obu_trimming_status_flag));
+        audio_frame.obu.header_.type_specific_flag));
   }
 
   return absl::OkStatus();
@@ -625,58 +638,62 @@ absl::Status ValidateAndApplyUserTrimming(
 
 }  // namespace
 
-AudioFrameGenerator::AudioFrameGenerator(
+absl::StatusOr<std::unique_ptr<AudioFrameGenerator> absl_nonnull>
+AudioFrameGenerator::Create(
     const ::google::protobuf::RepeatedPtrField<
-        iamf_tools_cli_proto::AudioFrameObuMetadata>& audio_frame_metadata,
+        iamf_tools_cli_proto::AudioFrameObuMetadata>& audio_frame_metadatas,
     const ::google::protobuf::RepeatedPtrField<
-        iamf_tools_cli_proto::CodecConfigObuMetadata>& codec_config_metadata,
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
+        iamf_tools_cli_proto::CodecConfigObuMetadata>& codec_config_metadatas,
+    const DescriptorObus::AudioElementsById& audio_elements,
     const DemixingModule& demixing_module,
     ParametersManager& parameters_manager,
-    GlobalTimingModule& global_timing_module)
-    : audio_elements_(audio_elements),
-      demixing_module_(demixing_module),
-      parameters_manager_(parameters_manager),
-      global_timing_module_(global_timing_module),
-      // Set to a state NOT taking samples at first; may be changed to
-      // `kTakingSamples` once `Initialize()` is called.
-      state_(kFlushingRemaining) {
-  for (const auto& audio_frame_obu_metadata : audio_frame_metadata) {
-    audio_frame_metadata_[audio_frame_obu_metadata.audio_element_id()] =
-        audio_frame_obu_metadata;
+    GlobalTimingModule& global_timing_module) {
+  if (audio_frame_metadatas.empty()) {
+    // Ok, nothing will be generated. This state helps clients handle trivial IA
+    // Sequences.
+    return absl::WrapUnique(
+        new AudioFrameGenerator({}, {}, demixing_module, parameters_manager,
+                                global_timing_module, {}, {}, {}));
   }
 
-  for (const auto& codec_config_obu_metadata : codec_config_metadata) {
-    codec_config_metadata_[codec_config_obu_metadata.codec_config_id()] =
+  // Mapping from Codec Config ID to additional codec config metadata used
+  // to configure encoders.
+  absl::flat_hash_map<DecodedUleb128, iamf_tools_cli_proto::CodecConfig>
+      codec_config_metadata;
+  for (const auto& codec_config_obu_metadata : codec_config_metadatas) {
+    codec_config_metadata[codec_config_obu_metadata.codec_config_id()] =
         codec_config_obu_metadata.codec_config();
   }
-}
 
-absl::StatusOr<uint32_t> AudioFrameGenerator::GetNumberOfSamplesToDelayAtStart(
-    const iamf_tools_cli_proto::CodecConfig& codec_config_metadata,
-    const CodecConfigObu& codec_config) {
-  // This function is useful when querying what the codec delay should be. We
-  // don't want it to fail if the user-provided codec delay is wrong.
-  constexpr bool kDontValidateCodecDelay = false;
+  // Initialize all of the encoders.
+  absl::flat_hash_map<uint32_t, std::unique_ptr<EncoderBase>>
+      substream_id_to_encoder;
+  for (const auto& audio_frame_metadata : audio_frame_metadatas) {
+    const DecodedUleb128 audio_element_id =
+        audio_frame_metadata.audio_element_id();
+    const auto audio_elements_iter = audio_elements.find(audio_element_id);
+    if (audio_elements_iter == audio_elements.end()) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Audio Element with ID= ", audio_element_id, " not found"));
+    }
 
-  std::unique_ptr<EncoderBase> encoder;
-  RETURN_IF_NOT_OK(InitializeEncoder(codec_config_metadata, codec_config,
-                                     /*num_channels=*/1, encoder,
-                                     kDontValidateCodecDelay));
-  if (encoder == nullptr) {
-    return absl::InvalidArgumentError("Failed to initialize encoder");
+    // Create an encoder for each substream.
+    RETURN_IF_NOT_OK(GetEncodingDataAndInitializeEncoders(
+        codec_config_metadata, audio_elements_iter->second,
+        substream_id_to_encoder));
   }
-  return encoder->GetNumberOfSamplesToDelayAtStart();
-}
 
-absl::Status AudioFrameGenerator::Initialize() {
-  absl::MutexLock lock(&mutex_);
-  if (audio_frame_metadata_.empty()) {
-    return absl::OkStatus();
+  // Get the global maximum delay among all encoders. IAMF requires that all
+  // substreams have the same number of samples trimmed at the start. When
+  // mixing multiple codec config OBUs, codecs that do not traditionally have
+  // delay may need delay added for alignment.
+  uint32_t max_codec_delay = 0;
+  for (const auto& [substream_id, encoder] : substream_id_to_encoder) {
+    max_codec_delay =
+        std::max(max_codec_delay, encoder->GetNumberOfSamplesToDelayAtStart());
   }
-  const auto& first_audio_frame_metadata =
-      audio_frame_metadata_.begin()->second;
+
+  const auto& first_audio_frame_metadata = *audio_frame_metadatas.begin();
   const int64_t common_samples_to_trim_at_start = static_cast<int64_t>(
       first_audio_frame_metadata.samples_to_trim_at_start());
   const int64_t common_samples_to_trim_at_end =
@@ -686,21 +703,26 @@ absl::Status AudioFrameGenerator::Initialize() {
   const bool common_samples_to_trim_at_start_includes_codec_delay =
       first_audio_frame_metadata
           .samples_to_trim_at_start_includes_codec_delay();
+  absl::flat_hash_map<DecodedUleb128, absl::flat_hash_set<ChannelLabel::Label>>
+      audio_element_id_to_labels;
+  absl::flat_hash_map<uint32_t, SubstreamData> substream_id_to_substream_data;
+  absl::flat_hash_map<uint32_t, TrimmingState> substream_id_to_trimming_state;
+  for (const auto& audio_frame_metadata : audio_frame_metadatas) {
+    const DecodedUleb128 audio_element_id =
+        audio_frame_metadata.audio_element_id();
 
-  for (const auto& [audio_element_id, audio_frame_metadata] :
-       audio_frame_metadata_) {
     // Precompute the `ChannelLabel::Label` for each channel label string.
-    RETURN_IF_NOT_OK(ChannelLabelUtils::SelectConvertAndFillLabels(
-        audio_frame_metadata, audio_element_id_to_labels_[audio_element_id]));
+    RETURN_IF_NOT_OK(ChannelLabelUtils::ConvertAndFillLabels(
+        audio_frame_metadata.channel_metadatas(),
+        audio_element_id_to_labels[audio_element_id]));
 
     // Find the Codec Config OBU for this mono or coupled stereo substream.
-    const auto audio_elements_iter = audio_elements_.find(audio_element_id);
-    if (audio_elements_iter == audio_elements_.end()) {
+    const auto audio_elements_iter = audio_elements.find(audio_element_id);
+    if (audio_elements_iter == audio_elements.end()) {
       return absl::InvalidArgumentError(absl::StrCat(
           "Audio Element with ID= ", audio_element_id, " not found"));
     }
 
-    // Create an encoder for each substream.
     const AudioElementWithData& audio_element_with_data =
         audio_elements_iter->second;
     const auto num_samples_per_frame =
@@ -709,26 +731,22 @@ absl::Status AudioFrameGenerator::Initialize() {
       return absl::InvalidArgumentError(
           "The spec disallows trimming multiple frames from the end.");
     }
-    RETURN_IF_NOT_OK(GetEncodingDataAndInitializeEncoders(
-        codec_config_metadata_, audio_element_with_data,
-        substream_id_to_encoder_));
-
     // Intermediate data for all substreams belonging to an Audio Element.
     RETURN_IF_NOT_OK(InitializeSubstreamData(
-        audio_element_with_data.substream_id_to_labels,
-        substream_id_to_encoder_, num_samples_per_frame,
+        max_codec_delay, audio_element_with_data.substream_id_to_labels,
+        num_samples_per_frame,
         audio_frame_metadata.samples_to_trim_at_start_includes_codec_delay(),
         audio_frame_metadata.samples_to_trim_at_start(),
-        substream_id_to_substream_data_));
+        substream_id_to_encoder, substream_id_to_substream_data));
 
     // Validate that a `DemixingParamDefinition` is available if down-mixing
     // is needed.
     absl::StatusOr<const std::list<Demixer>*> down_mixers =
-        demixing_module_.GetDownMixers(audio_element_id);
+        demixing_module.GetDownMixers(audio_element_id);
     if (!down_mixers.ok()) {
       return down_mixers.status();
     }
-    if (!parameters_manager_.DemixingParamDefinitionAvailable(
+    if (!parameters_manager.DemixingParamDefinitionAvailable(
             audio_element_id) &&
         !(*down_mixers)->empty()) {
       return absl::InvalidArgumentError(
@@ -749,9 +767,8 @@ absl::Status AudioFrameGenerator::Initialize() {
       const int64_t additional_samples_to_trim_at_start =
           common_samples_to_trim_at_start_includes_codec_delay
               ? 0
-              : substream_id_to_encoder_[substream_id]
-                    ->GetNumberOfSamplesToDelayAtStart();
-      substream_id_to_trimming_state_[substream_id] = {
+              : max_codec_delay;
+      substream_id_to_trimming_state[substream_id] = {
           .increment_samples_to_trim_at_end_by_padding =
               !audio_frame_metadata.samples_to_trim_at_end_includes_padding(),
           .user_samples_left_to_trim_at_end = common_samples_to_trim_at_end,
@@ -762,24 +779,41 @@ absl::Status AudioFrameGenerator::Initialize() {
     }
   }
 
-  // If `substream_id_to_substream_data_` is not empty, meaning this generator
-  // is expecting audio substreams and is ready to take audio samples.
-  if (!substream_id_to_substream_data_.empty()) {
-    state_ = kTakingSamples;
-  }
+  return absl::WrapUnique(new AudioFrameGenerator(
+      audio_element_id_to_labels, audio_elements, demixing_module,
+      parameters_manager, global_timing_module,
+      std::move(substream_id_to_encoder),
+      std::move(substream_id_to_substream_data),
+      std::move(substream_id_to_trimming_state)));
+}
 
-  return absl::OkStatus();
+absl::StatusOr<uint32_t> AudioFrameGenerator::GetNumberOfSamplesToDelayAtStart(
+    const iamf_tools_cli_proto::CodecConfig& codec_config_metadata,
+    const CodecConfigObu& codec_config) {
+  // This function is useful when querying what the codec delay should be. We
+  // don't want it to fail if the user-provided codec delay is wrong.
+  constexpr bool kDontValidateCodecDelay = false;
+
+  std::unique_ptr<EncoderBase> encoder;
+  RETURN_IF_NOT_OK(
+      InitializeEncoder(codec_config_metadata, codec_config,
+                        /*channel_count=*/SubstreamChannelCount::MakeSingular(),
+                        encoder, kDontValidateCodecDelay));
+  if (encoder == nullptr) {
+    return absl::InvalidArgumentError("Failed to initialize encoder");
+  }
+  return encoder->GetNumberOfSamplesToDelayAtStart();
 }
 
 bool AudioFrameGenerator::TakingSamples() const {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   return (state_ == kTakingSamples);
 }
 
 absl::Status AudioFrameGenerator::AddSamples(
     const DecodedUleb128 audio_element_id, ChannelLabel::Label label,
     absl::Span<const InternalSampleType> samples) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   if (state_ != kTakingSamples) {
     ABSL_LOG_FIRST_N(WARNING, 3)
         << "Calling `AddSamples()` after `Finalize()` has no effect.";
@@ -822,7 +856,7 @@ absl::Status AudioFrameGenerator::AddSamples(
 }
 
 absl::Status AudioFrameGenerator::Finalize() {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   if (state_ == kTakingSamples) {
     state_ = kFinalizedCalled;
   }
@@ -831,13 +865,13 @@ absl::Status AudioFrameGenerator::Finalize() {
 }
 
 bool AudioFrameGenerator::GeneratingFrames() const {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   return !substream_id_to_encoder_.empty();
 }
 
 absl::Status AudioFrameGenerator::OutputFrames(
     std::list<AudioFrameWithData>& audio_frames) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
 
   if (state_ == kFlushingRemaining) {
     // In this state, there might be some remaining samples queued in the
@@ -860,13 +894,10 @@ absl::Status AudioFrameGenerator::OutputFrames(
   }
 
   // Pop encoded audio frames from encoders.
-  for (auto substream_id_to_encoder_iter = substream_id_to_encoder_.begin();
-       substream_id_to_encoder_iter != substream_id_to_encoder_.end();) {
-    auto& [substream_id, encoder] = *substream_id_to_encoder_iter;
-
-    // Remove the substream data when the generator is in the
-    // `kFlushingRemaining` state and the encoder can be finalized.
-    if (state_ == kFlushingRemaining) {
+  if (state_ == kFlushingRemaining) {
+    for (auto& [substream_id, encoder] : substream_id_to_encoder_) {
+      // When the generator is in the `kFlushingRemaining` state and there are
+      // no more samples to encode, finalize the encoder.
       auto substream_data_iter =
           substream_id_to_substream_data_.find(substream_id);
       if (substream_data_iter != substream_id_to_substream_data_.end() &&
@@ -875,22 +906,25 @@ absl::Status AudioFrameGenerator::OutputFrames(
         substream_id_to_substream_data_.erase(substream_data_iter);
       }
     }
+  }
 
-    if (encoder->FramesAvailable()) {
+  // Only pop frames if all encoders have frames available.
+  const bool can_pop_frames = absl::c_all_of(
+      substream_id_to_encoder_,
+      [](const auto& pair) { return pair.second->FramesAvailable(); });
+  if (can_pop_frames) {
+    for (const auto& [substream_id, encoder] : substream_id_to_encoder_) {
       RETURN_IF_NOT_OK(encoder->Pop(audio_frames));
       RETURN_IF_NOT_OK(ValidateAndApplyUserTrimming(
           /*is_last_frame=*/encoder->Finished(),
           substream_id_to_trimming_state_.at(substream_id),
           audio_frames.back()));
     }
-
-    // Remove finished encoder or advance the iterator.
-    if (encoder->Finished()) {
-      substream_id_to_encoder_.erase(substream_id_to_encoder_iter++);
-    } else {
-      ++substream_id_to_encoder_iter;
-    }
   }
+
+  // Clean up any finished encoders.
+  absl::erase_if(substream_id_to_encoder_,
+                 [](const auto& pair) { return pair.second->Finished(); });
 
   return absl::OkStatus();
 }

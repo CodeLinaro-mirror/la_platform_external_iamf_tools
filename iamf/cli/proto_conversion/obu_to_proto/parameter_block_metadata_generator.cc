@@ -23,7 +23,7 @@
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/extension_parameter_data.h"
 #include "iamf/obu/mix_gain_parameter_data.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
@@ -158,8 +158,6 @@ absl::StatusOr<ParameterSubblockMetadata> ParamDataToMetadata(
     const ExtensionParameterData& extension_parameter_data) {
   ParameterSubblockMetadata result;
 
-  result.mutable_parameter_data_extension()->set_parameter_data_size(
-      extension_parameter_data.parameter_data_size);
   result.mutable_parameter_data_extension()
       ->mutable_parameter_data_bytes()
       ->assign(extension_parameter_data.parameter_data_bytes.begin(),

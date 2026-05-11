@@ -12,6 +12,7 @@
 
 #include "iamf/cli/obu_with_data_generator.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <list>
 #include <memory>
@@ -30,17 +31,19 @@
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/cli_util.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/parameters_manager.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/common/utils/numeric_utils.h"
 #include "iamf/common/utils/validation_utils.h"
+#include "iamf/obu/ambisonics_config.h"
 #include "iamf/obu/audio_element.h"
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
@@ -60,34 +63,34 @@ absl::Status LoudspeakerLayoutToChannels(
   switch (loudspeaker_layout) {
     using enum ChannelAudioLayerConfig::LoudspeakerLayout;
     case kLayoutMono:
-      channels = {1, 0, 0};
+      channels = {.surround = 1, .lfe = 0, .height = 0, .bottom = 0};
       break;
     case kLayoutStereo:
-      channels = {2, 0, 0};
+      channels = {.surround = 2, .lfe = 0, .height = 0, .bottom = 0};
       break;
     case kLayout5_1_ch:
-      channels = {5, 1, 0};
+      channels = {.surround = 5, .lfe = 1, .height = 0, .bottom = 0};
       break;
     case kLayout5_1_2_ch:
-      channels = {5, 1, 2};
+      channels = {.surround = 5, .lfe = 1, .height = 2, .bottom = 0};
       break;
     case kLayout5_1_4_ch:
-      channels = {5, 1, 4};
+      channels = {.surround = 5, .lfe = 1, .height = 4, .bottom = 0};
       break;
     case kLayout7_1_ch:
-      channels = {7, 1, 0};
+      channels = {.surround = 7, .lfe = 1, .height = 0, .bottom = 0};
       break;
     case kLayout7_1_2_ch:
-      channels = {7, 1, 2};
+      channels = {.surround = 7, .lfe = 1, .height = 2, .bottom = 0};
       break;
     case kLayout7_1_4_ch:
-      channels = {7, 1, 4};
+      channels = {.surround = 7, .lfe = 1, .height = 4, .bottom = 0};
       break;
     case kLayout3_1_2_ch:
-      channels = {3, 1, 2};
+      channels = {.surround = 3, .lfe = 1, .height = 2, .bottom = 0};
       break;
     case kLayoutBinaural:
-      channels = {2, 0, 0};
+      channels = {.surround = 2, .lfe = 0, .height = 0, .bottom = 0};
       break;
     default:
       return InvalidArgumentError(
@@ -196,60 +199,100 @@ absl::Status CollectChannelLayersAndLabelsForExpandedLoudspeakerLayout(
   switch (*expanded_loudspeaker_layout) {
     using enum ChannelAudioLayerConfig::ExpandedLoudspeakerLayout;
     case kExpandedLayoutLFE:
-      channel_numbers = {0, 1, 0};
+      channel_numbers = {.surround = 0, .lfe = 1, .height = 0, .bottom = 0};
       non_coupled_substream_labels = {kLFE};
       break;
     case kExpandedLayoutStereoS:
-      channel_numbers = {2, 0, 0};
+      channel_numbers = {.surround = 2, .lfe = 0, .height = 0, .bottom = 0};
       coupled_substream_labels = {kLs5, kRs5};
       break;
     case kExpandedLayoutStereoSS:
-      channel_numbers = {2, 0, 0};
+      channel_numbers = {.surround = 2, .lfe = 0, .height = 0, .bottom = 0};
       coupled_substream_labels = {kLss7, kRss7};
       break;
     case kExpandedLayoutStereoRS:
-      channel_numbers = {2, 0, 0};
+      channel_numbers = {.surround = 2, .lfe = 0, .height = 0, .bottom = 0};
       coupled_substream_labels = {kLrs7, kRrs7};
       break;
     case kExpandedLayoutStereoTF:
-      channel_numbers = {0, 0, 2};
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 2, .bottom = 0};
       coupled_substream_labels = {kLtf4, kRtf4};
       break;
     case kExpandedLayoutStereoTB:
-      channel_numbers = {0, 0, 2};
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 2, .bottom = 0};
       coupled_substream_labels = {kLtb4, kRtb4};
       break;
     case kExpandedLayoutTop4Ch:
-      channel_numbers = {0, 0, 4};
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 4, .bottom = 0};
       coupled_substream_labels = {kLtf4, kRtf4, kLtb4, kRtb4};
       break;
     case kExpandedLayout3_0_ch:
-      channel_numbers = {3, 0, 0};
+      channel_numbers = {.surround = 3, .lfe = 0, .height = 0, .bottom = 0};
       coupled_substream_labels = {kL7, kR7};
       non_coupled_substream_labels = {kCentre};
       break;
     case kExpandedLayout9_1_6_ch:
-      channel_numbers = {9, 1, 6};
+      channel_numbers = {.surround = 9, .lfe = 1, .height = 6, .bottom = 0};
       coupled_substream_labels = {kFLc,   kFRc,   kFL,   kFR,   kSiL,
                                   kSiR,   kBL,    kBR,   kTpFL, kTpFR,
                                   kTpSiL, kTpSiR, kTpBL, kTpBR};
       non_coupled_substream_labels = {kFC, kLFE};
       break;
     case kExpandedLayoutStereoF:
-      channel_numbers = {2, 0, 0};
+      channel_numbers = {.surround = 2, .lfe = 0, .height = 0, .bottom = 0};
       coupled_substream_labels = {kFL, kFR};
       break;
     case kExpandedLayoutStereoSi:
-      channel_numbers = {2, 0, 0};
+      channel_numbers = {.surround = 2, .lfe = 0, .height = 0, .bottom = 0};
       coupled_substream_labels = {kSiL, kSiR};
       break;
     case kExpandedLayoutStereoTpSi:
-      channel_numbers = {0, 0, 2};
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 2, .bottom = 0};
       coupled_substream_labels = {kTpSiL, kTpSiR};
       break;
     case kExpandedLayoutTop6Ch:
-      channel_numbers = {0, 0, 6};
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 6, .bottom = 0};
       coupled_substream_labels = {kTpFL, kTpFR, kTpSiL, kTpSiR, kTpBL, kTpBR};
+      break;
+    case kExpandedLayout10_2_9_3:
+      channel_numbers = {.surround = 10, .lfe = 2, .height = 9, .bottom = 3};
+      coupled_substream_labels = {kFLc,  kFRc,  kFL,   kFR,   kSiL,   kSiR,
+                                  kBL,   kBR,   kTpFL, kTpFR, kTpSiL, kTpSiR,
+                                  kTpBL, kTpBR, kBtFL, kBtFR};
+      non_coupled_substream_labels = {kFC,   kBC,   kTpFC, kTpC,
+                                      kTpBC, kBtFC, kLFE,  kLFE2};
+      break;
+    case kExpandedLayoutLfePair:
+      channel_numbers = {.surround = 0, .lfe = 2, .height = 0, .bottom = 0};
+      non_coupled_substream_labels = {kLFE, kLFE2};
+      break;
+    case kExpandedLayoutBottom3Ch:
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 0, .bottom = 3};
+      coupled_substream_labels = {kBtFL, kBtFR};
+      non_coupled_substream_labels = {kBtFC};
+      break;
+    case kExpandedLayout7_1_5_4Ch:
+      channel_numbers = {.surround = 7, .lfe = 1, .height = 5, .bottom = 4};
+      coupled_substream_labels = {kL7,   kR7,   kLss7, kRss7, kLrs7,
+                                  kRrs7, kLtf4, kRtf4, kLtb4, kRtb4,
+                                  kBtFL, kBtFR, kBtBL, kBtBR};
+      non_coupled_substream_labels = {kCentre, kTpC, kLFE};
+      break;
+    case kExpandedLayoutBottom4Ch:
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 0, .bottom = 4};
+      coupled_substream_labels = {kBtFL, kBtFR, kBtBL, kBtBR};
+      break;
+    case kExpandedLayoutTop1Ch:
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 1, .bottom = 0};
+      non_coupled_substream_labels = {kTpC};
+      break;
+    case kExpandedLayoutTop5Ch:
+      channel_numbers = {.surround = 0, .lfe = 0, .height = 5, .bottom = 0};
+      coupled_substream_labels = {kLtf4, kRtf4, kLtb4, kRtb4};
+      non_coupled_substream_labels = {kTpC};
+      break;
+    case kExpandedLayoutReserved20:
+    case kExpandedLayoutReserved255:
       break;
     default:
       return absl::InvalidArgumentError(
@@ -354,7 +397,7 @@ absl::Status AddSubstreamLabels(
     const std::list<ChannelLabel::Label>& non_coupled_substream_labels,
     const std::vector<DecodedUleb128>& substream_ids,
     SubstreamIdLabelsMap& substream_id_to_labels, int& substream_index) {
-  ABSL_CHECK_EQ(coupled_substream_labels.size() % 2, 0);
+  ABSL_CHECK_EQ(coupled_substream_labels.size() % 2, size_t{0});
   // Determine how many substream IDs will be used below. This helps prevent
   // indexing `substream_ids` out of bounds.
   const auto substreams_to_add =
@@ -369,7 +412,7 @@ absl::Status AddSubstreamLabels(
   // First add coupled substream labels, two at a time.
   for (auto iter = coupled_substream_labels.begin();
        iter != coupled_substream_labels.end() &&
-       substream_index < substream_ids.size();) {
+       static_cast<size_t>(substream_index) < substream_ids.size();) {
     const auto substream_id = substream_ids[substream_index++];
     auto& labels_for_substream_id = substream_id_to_labels[substream_id];
     const auto first_label = *iter++;
@@ -460,11 +503,11 @@ absl::Status FinalizeAmbisonicsMonoConfig(
     SubstreamIdLabelsMap& substream_id_to_labels) {
   // Fill `substream_id_to_labels`. `channel_mapping` encodes the mapping of
   // Ambisonics Channel Number (ACN) to substream index.
-  for (int ambisonics_channel_number = 0;
-       ambisonics_channel_number < mono_config.channel_mapping.size();
+  for (size_t ambisonics_channel_number = 0;
+       ambisonics_channel_number < mono_config.GetChannelMappingView().size();
        ++ambisonics_channel_number) {
     const uint8_t obu_substream_index =
-        mono_config.channel_mapping[ambisonics_channel_number];
+        mono_config.GetChannelMappingView()[ambisonics_channel_number];
     if (obu_substream_index ==
         AmbisonicsMonoConfig::kInactiveAmbisonicsChannelNumber) {
       ABSL_LOG(INFO) << "Detected mixed-order ambisonics with  A"
@@ -490,20 +533,22 @@ absl::Status FinalizeAmbisonicsProjectionConfig(
     const AmbisonicsProjectionConfig& projection_config,
     SubstreamIdLabelsMap& substream_id_to_labels) {
   if (audio_element_obu.GetNumSubstreams() !=
-      static_cast<uint32_t>(projection_config.substream_count)) {
+      static_cast<uint32_t>(projection_config.GetSubstreamCount())) {
     return InvalidArgumentError(
         StrCat("`num_substreams` different from `substream_count`: (",
                audio_element_obu.GetNumSubstreams(), " vs ",
-               projection_config.substream_count, ")"));
+               projection_config.GetSubstreamCount(), ")"));
   }
 
   // For projection mode, assume coupled substreams (using 2 channels) come
   // first and are followed by non-coupled substreams (using 1 channel each).
-  for (int i = 0; i < audio_element_obu.GetNumSubstreams(); ++i) {
+  for (int i = 0; i < static_cast<int>(audio_element_obu.GetNumSubstreams());
+       ++i) {
     const std::list<int> ambisonic_channel_numbers =
-        i < projection_config.coupled_substream_count
+        i < projection_config.GetCoupledSubstreamCount()
             ? std::list<int>{2 * i, 2 * i + 1}
-            : std::list<int>{2 * projection_config.coupled_substream_count + i};
+            : std::list<int>{2 * projection_config.GetCoupledSubstreamCount() +
+                             i};
     for (const auto ambisonic_channel_number : ambisonic_channel_numbers) {
       const auto ambisonics_label =
           ChannelLabel::AmbisonicsChannelNumberToLabel(
@@ -557,54 +602,44 @@ absl::Status CollectChannelLayersAndLabelsForLoudspeakerLayout(
 
 }  // namespace
 
-absl::StatusOr<absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>
-ObuWithDataGenerator::GenerateAudioElementsWithData(
-    const absl::flat_hash_map<DecodedUleb128, CodecConfigObu>&
-        codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementObu>& audio_element_obus) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_element_with_data;
-  for (auto& [audio_element_id, audio_element_obu] : audio_element_obus) {
-    SubstreamIdLabelsMap substream_id_to_labels;
-    LabelGainMap label_to_output_gain;
-    std::vector<ChannelNumbers> channel_numbers_for_layers;
-    if (audio_element_obu.GetAudioElementType() ==
-        AudioElementObu::AudioElementType::kAudioElementChannelBased) {
-      if (!std::holds_alternative<ScalableChannelLayoutConfig>(
-              audio_element_obu.config_)) {
-        return absl::InvalidArgumentError(
-            "Audio Element OBU signals it holds a scalable channel layout "
-            "config, but one is not present.");
-      }
-
-      RETURN_IF_NOT_OK(
-          ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-              audio_element_obu.audio_substream_ids_,
-              std::get<ScalableChannelLayoutConfig>(audio_element_obu.config_),
-              substream_id_to_labels, label_to_output_gain,
-              channel_numbers_for_layers));
-    }
-    if (audio_element_obu.GetAudioElementType() ==
-        AudioElementObu::AudioElementType::kAudioElementSceneBased) {
-      RETURN_IF_NOT_OK(ObuWithDataGenerator::FinalizeAmbisonicsConfig(
-          audio_element_obu, substream_id_to_labels));
-    }
-    auto iter = codec_config_obus.find(audio_element_obu.GetCodecConfigId());
-    if (iter == codec_config_obus.end()) {
+absl::StatusOr<AudioElementWithData>
+ObuWithDataGenerator::GenerateAudioElementWithData(
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
+    const AudioElementObu& audio_element_obu) {
+  SubstreamIdLabelsMap substream_id_to_labels;
+  LabelGainMap label_to_output_gain;
+  std::vector<ChannelNumbers> channel_numbers_for_layers;
+  if (audio_element_obu.GetAudioElementType() ==
+      AudioElementObu::AudioElementType::kAudioElementChannelBased) {
+    if (!std::holds_alternative<ScalableChannelLayoutConfig>(
+            audio_element_obu.config_)) {
       return absl::InvalidArgumentError(
-          "codec_config_obus does not contain codec_config_id");
+          "Audio Element OBU signals it holds a scalable channel layout "
+          "config, but one is not present.");
     }
-    audio_element_with_data.emplace(
-        audio_element_id,
-        AudioElementWithData{
-            .obu = std::move(audio_element_obu),
-            .codec_config = &iter->second,
-            .substream_id_to_labels = substream_id_to_labels,
-            .label_to_output_gain = label_to_output_gain,
-            .channel_numbers_for_layers = channel_numbers_for_layers});
+
+    RETURN_IF_NOT_OK(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+        audio_element_obu.audio_substream_ids_,
+        std::get<ScalableChannelLayoutConfig>(audio_element_obu.config_),
+        substream_id_to_labels, label_to_output_gain,
+        channel_numbers_for_layers));
   }
-  audio_element_obus.clear();
-  return audio_element_with_data;
+  if (audio_element_obu.GetAudioElementType() ==
+      AudioElementObu::AudioElementType::kAudioElementSceneBased) {
+    RETURN_IF_NOT_OK(ObuWithDataGenerator::FinalizeAmbisonicsConfig(
+        audio_element_obu, substream_id_to_labels));
+  }
+  auto iter = codec_config_obus.find(audio_element_obu.GetCodecConfigId());
+  if (iter == codec_config_obus.end()) {
+    return absl::InvalidArgumentError(
+        "codec_config_obus does not contain codec_config_id");
+  }
+  return AudioElementWithData{
+      .obu = std::move(audio_element_obu),
+      .codec_config = &iter->second,
+      .substream_id_to_labels = substream_id_to_labels,
+      .label_to_output_gain = label_to_output_gain,
+      .channel_numbers_for_layers = channel_numbers_for_layers};
 }
 
 absl::StatusOr<AudioFrameWithData>
@@ -678,13 +713,13 @@ absl::Status ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
                                   audio_substream_ids.end(),
                                   "audio_substream_ids"));
   // Starting from no channel at all.
-  ChannelNumbers accumulated_channels = {0, 0, 0};
+  ChannelNumbers accumulated_channels = {0, 0, 0, 0};
   int substream_index = 0;
   channel_numbers_for_layers.reserve(config.GetNumLayers());
-  for (int i = 0; i < config.GetNumLayers(); ++i) {
+  for (size_t i = 0; i < config.GetNumLayers(); ++i) {
     const int previous_layer_substream_index = substream_index;
 
-    ChannelNumbers layer_channels;
+    ChannelNumbers layer_channels = {0, 0, 0, 0};
     std::list<ChannelLabel::Label> coupled_substream_labels;
     std::list<ChannelLabel::Label> non_coupled_substream_labels;
     const auto& layer_config = config.channel_audio_layer_configs[i];
@@ -714,8 +749,8 @@ absl::Status ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
     // Handle output gains.
     if (layer_config.output_gain_is_present_flag) {
       // Loop through all substream IDs added in this layer.
-      for (int i = previous_layer_substream_index; i < substream_index; i++) {
-        const auto substream_id = audio_substream_ids[i];
+      for (int j = previous_layer_substream_index; j < substream_index; j++) {
+        const auto substream_id = audio_substream_ids[j];
 
         ABSL_LOG(INFO) << "Output gain for substream ID: " << substream_id
                        << ":";
@@ -754,7 +789,7 @@ absl::Status ObuWithDataGenerator::FinalizeAmbisonicsConfig(
   }
   const auto& ambisonics_config =
       std::get<AmbisonicsConfig>(audio_element_obu.config_);
-  switch (ambisonics_config.ambisonics_mode) {
+  switch (ambisonics_config.GetAmbisonicsMode()) {
     case AmbisonicsConfig::AmbisonicsMode::kAmbisonicsModeMono:
       return FinalizeAmbisonicsMonoConfig(
           audio_element_obu,
@@ -769,8 +804,39 @@ absl::Status ObuWithDataGenerator::FinalizeAmbisonicsConfig(
     default:
       return absl::UnimplementedError(
           StrCat("Unimplemented Ambisonics mode: ",
-                 ambisonics_config.ambisonics_mode));
+                 ambisonics_config.GetAmbisonicsMode()));
   }
+}
+
+absl::Status ObuWithDataGenerator::FinalizeObjectsConfig(
+    const AudioElementObu& audio_element_obu,
+    SubstreamIdLabelsMap& substream_id_to_labels) {
+  if (audio_element_obu.GetAudioElementType() !=
+      AudioElementObu::AudioElementType::kAudioElementObjectBased) {
+    return InvalidArgumentError(
+        "Cannot finalize ObjectsConfig for a non-object-based Audio "
+        "Element OBU.");
+  }
+  auto objects_config = std::get_if<ObjectsConfig>(&audio_element_obu.config_);
+  if (objects_config == nullptr) {
+    return InvalidArgumentError(
+        "Audio Element OBU for objects has no objects config.");
+  }
+  if (audio_element_obu.audio_substream_ids_.size() != 1) {
+    return InvalidArgumentError(
+        "Audio Element OBU for objects has incorrect number of substreams.");
+  }
+  if (objects_config->GetNumObjects() == 1) {
+    substream_id_to_labels[audio_element_obu.audio_substream_ids_[0]] = {
+        ChannelLabel::kObjectChannel0};
+  } else if (objects_config->GetNumObjects() == 2) {
+    substream_id_to_labels[audio_element_obu.audio_substream_ids_[0]] = {
+        ChannelLabel::kObjectChannel0, ChannelLabel::kObjectChannel1};
+  } else {
+    return InvalidArgumentError(
+        "Audio Element OBU for objects has incorrect number of objects.");
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace iamf_tools

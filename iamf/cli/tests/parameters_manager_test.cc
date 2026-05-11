@@ -11,25 +11,23 @@
  */
 #include "iamf/cli/parameters_manager.h"
 
-#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/obu/audio_element.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
@@ -40,6 +38,8 @@ namespace {
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
 using ::testing::NotNull;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
 
 using ::testing::Not;
 
@@ -90,7 +90,7 @@ void AddOneReconGainParameterBlock(
       std::make_unique<ReconGainInfoParameterData>();
   recon_gain_info_parameter_data->recon_gain_elements.emplace_back(
       ReconGainElement{
-          .recon_gain_flag = DecodedUleb128(1),
+          .recon_gain_flag = 1,
           .recon_gain = {0},
       });
   ParameterBlockObu& parameter_block_obu = *parameter_blocks.back().obu;
@@ -118,8 +118,8 @@ class ParametersManagerTest : public testing::Test {
   }
 
  protected:
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus_;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements_;
+  CodecConfigsById codec_config_obus_;
+  AudioElementsById audio_elements_;
   std::vector<ParameterBlockWithData> demixing_parameter_blocks_;
   std::vector<ParameterBlockWithData> recon_gain_parameter_blocks_;
 };
@@ -156,8 +156,7 @@ TEST_F(ParametersManagerTest, CreateWithReconGainParameterSucceeds) {
 // Creates and unwraps the `ParametersManager` from the `StatusOr`, to keep
 // tests more direct.
 std::unique_ptr<ParametersManager> CreateAndUnwrapParametersManager(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements) {
+    const AudioElementsById& audio_elements) {
   auto parameters_manager = ParametersManager::Create(audio_elements);
   EXPECT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
 
@@ -216,7 +215,7 @@ TEST_F(ParametersManagerTest, GetReconGainInfoParameterDataSucceeds) {
       recon_gain_info_parameter_data.recon_gain_elements[0].has_value());
   EXPECT_EQ(
       recon_gain_info_parameter_data.recon_gain_elements[0]->recon_gain_flag,
-      DecodedUleb128(1));
+      1);
   EXPECT_EQ(
       recon_gain_info_parameter_data.recon_gain_elements[0]->recon_gain[0], 0);
 }
@@ -239,7 +238,7 @@ TEST_F(ParametersManagerTest,
       recon_gain_info_parameter_data.recon_gain_elements[0].has_value());
   EXPECT_EQ(
       recon_gain_info_parameter_data.recon_gain_elements[0]->recon_gain_flag,
-      DecodedUleb128(0));
+      0);
   EXPECT_EQ(
       recon_gain_info_parameter_data.recon_gain_elements[0]->recon_gain[0],
       255);
@@ -261,7 +260,7 @@ TEST_F(ParametersManagerTest,
       recon_gain_info_parameter_data.recon_gain_elements[0].has_value());
   EXPECT_EQ(
       recon_gain_info_parameter_data.recon_gain_elements[0]->recon_gain_flag,
-      DecodedUleb128(0));
+      0);
   EXPECT_EQ(
       recon_gain_info_parameter_data.recon_gain_elements[0]->recon_gain[0],
       255);
@@ -292,7 +291,7 @@ TEST_F(ParametersManagerTest, GetMultipleReconGainParametersSucceeds) {
   EXPECT_EQ(recon_gain_parameter_data_0.recon_gain_elements.size(), 1);
   ASSERT_TRUE(recon_gain_parameter_data_0.recon_gain_elements[0].has_value());
   EXPECT_EQ(recon_gain_parameter_data_0.recon_gain_elements[0]->recon_gain_flag,
-            DecodedUleb128(1));
+            1);
   EXPECT_EQ(recon_gain_parameter_data_0.recon_gain_elements[0]->recon_gain[0],
             0);
 
@@ -318,7 +317,7 @@ TEST_F(ParametersManagerTest, GetMultipleReconGainParametersSucceeds) {
   EXPECT_EQ(recon_gain_parameter_data_1.recon_gain_elements.size(), 1);
   ASSERT_TRUE(recon_gain_parameter_data_1.recon_gain_elements[0].has_value());
   EXPECT_EQ(recon_gain_parameter_data_1.recon_gain_elements[0]->recon_gain_flag,
-            DecodedUleb128(1));
+            1);
   EXPECT_EQ(recon_gain_parameter_data_1.recon_gain_elements[0]->recon_gain[0],
             0);
   // Updating should succeed a second time with the expected timestamp now
@@ -360,11 +359,10 @@ TEST_F(ParametersManagerTest,
   parameters_manager->AddReconGainParameterBlock(
       &recon_gain_parameter_blocks_[1]);
   ReconGainInfoParameterData recon_gain_parameter_data_1;
-  EXPECT_FALSE(parameters_manager
-                   ->GetReconGainInfoParameterData(kAudioElementId,
-                                                   /*num_layers=*/1,
-                                                   recon_gain_parameter_data_1)
-                   .ok());
+  EXPECT_THAT(parameters_manager->GetReconGainInfoParameterData(
+                  kAudioElementId,
+                  /*num_layers=*/1, recon_gain_parameter_data_1),
+              Not(IsOk()));
 }
 
 TEST_F(ParametersManagerTest, ParameterBlocksRunOutReturnsDefault) {
@@ -573,10 +571,9 @@ TEST_F(ParametersManagerTest,
   // element shares the same parameter ID, but is still expecting the
   // parameter block for the first frame (while the manager is already
   // holding the parameter block for the second frame). So the getter fails.
-  EXPECT_FALSE(
-      parameters_manager
-          ->GetDownMixingParameters(kAudioElementId2, down_mixing_params)
-          .ok());
+  EXPECT_THAT(parameters_manager->GetDownMixingParameters(kAudioElementId2,
+                                                          down_mixing_params),
+              Not(IsOk()));
 }
 
 TEST_F(ParametersManagerTest, DemixingParamDefinitionIsNotAvailableForWrongId) {
@@ -609,9 +606,9 @@ TEST_F(ParametersManagerTest, UpdateFailsWithWrongTimestamps) {
   // The second frame starts with timestamp = 8, so updating with a different
   // timestamp fails.
   constexpr InternalTimestamp kWrongNextTimestamp = 17;
-  EXPECT_FALSE(parameters_manager
-                   ->UpdateDemixingState(kAudioElementId, kWrongNextTimestamp)
-                   .ok());
+  EXPECT_THAT(parameters_manager->UpdateDemixingState(kAudioElementId,
+                                                      kWrongNextTimestamp),
+              Not(IsOk()));
 }
 
 TEST_F(ParametersManagerTest, UpdateNotValidatingWhenParameterIdNotFound) {

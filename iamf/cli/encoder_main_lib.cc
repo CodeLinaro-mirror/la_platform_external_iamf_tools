@@ -26,8 +26,8 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/iamf_components.h"
 #include "iamf/cli/iamf_encoder.h"
 #include "iamf/cli/parameter_block_partitioner.h"
@@ -100,8 +100,7 @@ absl::Status OrganizeParameterBlockMetadata(
 }
 
 absl::Status CollectLabeledSamplesForAudioElements(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
+    const DescriptorObus::AudioElementsById& audio_elements,
     WavSampleProvider& wav_sample_provider,
     absl::flat_hash_map<DecodedUleb128, LabelSamplesMap>& id_to_labeled_samples,
     bool& no_more_real_samples) {
@@ -153,27 +152,6 @@ absl::Status LabeledSamplesToAudioElementData(
         absl::Span<const double>(samples);
   }
   return absl::OkStatus();
-}
-
-iamf_tools_cli_proto::OutputAudioFormat GetOutputAudioFormat(
-    const iamf_tools_cli_proto::OutputAudioFormat output_audio_format,
-    const iamf_tools_cli_proto::TestVectorMetadata& test_vector_metadata) {
-  if (test_vector_metadata.has_output_wav_file_bit_depth_override()) {
-    ABSL_LOG(WARNING)
-        << "`output_wav_file_bit_depth_override` takes no effect. Please "
-           "upgrade to `encoder_control_metadata.output_rendered_file_format` "
-           "instead."
-           "\nSuggested upgrades:\n"
-           "- `output_wav_file_bit_depth_override: 0 -> "
-           "OUTPUT_FORMAT_WAV_BIT_DEPTH_AUTOMATIC`\n"
-           "- `output_wav_file_bit_depth_override: 16 -> "
-           "OUTPUT_FORMAT_WAV_BIT_DEPTH_SIXTEEN`\n"
-           "- `output_wav_file_bit_depth_override: 24 -> "
-           "OUTPUT_FORMAT_WAV_BIT_DEPTH_TWENTY_FOUR`\n"
-           "- `output_wav_file_bit_depth_override: 32 -> "
-           "OUTPUT_FORMAT_WAV_BIT_DEPTH_THIRTY_TWO`\n";
-  }
-  return output_audio_format;
 }
 
 absl::Status GenerateTemporalUnitObus(const UserMetadata& user_metadata,
@@ -303,11 +281,9 @@ absl::Status TestMain(const UserMetadata& input_user_metadata,
   };
 
   // Apply the bit depth override.
-  const auto output_audio_format = GetOutputAudioFormat(
+  ApplyOutputAudioFormatToSampleProcessorFactory(
       user_metadata.encoder_control_metadata().output_rendered_file_format(),
-      user_metadata.test_vector_metadata());
-  ApplyOutputAudioFormatToSampleProcessorFactory(output_audio_format,
-                                                 sample_processor_factory);
+      sample_processor_factory);
 
   // Adapt the "IAMF Components" sequencer to match the `IamfEncoder`. This
   // helps automatically create the output file(s).

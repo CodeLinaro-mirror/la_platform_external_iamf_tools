@@ -20,6 +20,7 @@
 #include "gtest/gtest.h"
 #include "iamf/cli/codec/decoder_base.h"
 #include "iamf/obu/decoder_config/aac_decoder_config.h"
+#include "iamf/obu/substream_channel_count.h"
 
 namespace iamf_tools {
 namespace {
@@ -31,59 +32,55 @@ using ::testing::IsNull;
 using ::testing::Not;
 
 constexpr uint32_t kNumSamplesPerFrame = 1024;
-constexpr uint32_t kSampleRate = 48000;
-constexpr int kOneChannel = 1;
-constexpr int kTwoChannels = 2;
+using enum AudioSpecificConfig::SampleFrequencyIndex;
 
-AacDecoderConfig CreateAacDecoderConfig(uint32_t sample_rate) {
+AacDecoderConfig CreateAacDecoderConfig(
+    AudioSpecificConfig::SampleFrequencyIndex sample_frequency_index) {
   return AacDecoderConfig{
       .buffer_size_db_ = 0,
       .max_bitrate_ = 0,
       .average_bit_rate_ = 0,
       .decoder_specific_info_ =
-          {.audio_specific_config =
-               {.sample_frequency_index_ =
-                    AudioSpecificConfig::SampleFrequencyIndex::kEscapeValue,
-                .sampling_frequency_ = sample_rate}},
+          {.audio_specific_config = {.sample_frequency_index_ =
+                                         sample_frequency_index}},
   };
 }
 
 TEST(Create, SucceedsForOneChannel) {
-  const AacDecoderConfig aac_decoder_config =
-      CreateAacDecoderConfig(kSampleRate);
+  const AacDecoderConfig aac_decoder_config = CreateAacDecoderConfig(k48000);
 
-  auto aac_decoder =
-      AacDecoder::Create(aac_decoder_config, kOneChannel, kNumSamplesPerFrame);
+  auto aac_decoder = AacDecoder::Create(aac_decoder_config,
+                                        SubstreamChannelCount::MakeSingular(),
+                                        kNumSamplesPerFrame);
 
   EXPECT_THAT(aac_decoder, IsOkAndHolds(Not(IsNull())));
 }
 
 TEST(Create, SucceedsForTwoChannels) {
-  const AacDecoderConfig aac_decoder_config =
-      CreateAacDecoderConfig(kSampleRate);
+  const AacDecoderConfig aac_decoder_config = CreateAacDecoderConfig(k48000);
 
-  auto aac_decoder =
-      AacDecoder::Create(aac_decoder_config, kTwoChannels, kNumSamplesPerFrame);
+  auto aac_decoder = AacDecoder::Create(aac_decoder_config,
+                                        SubstreamChannelCount::MakeCoupled(),
+                                        kNumSamplesPerFrame);
 
   EXPECT_THAT(aac_decoder, IsOkAndHolds(Not(IsNull())));
 }
 
 TEST(Create, SucceedsForAlternativeSampleRate) {
-  constexpr uint32_t kSampleRate16000 = 16000;
-  const AacDecoderConfig aac_decoder_config =
-      CreateAacDecoderConfig(kSampleRate16000);
+  const AacDecoderConfig aac_decoder_config = CreateAacDecoderConfig(k16000);
 
-  auto aac_decoder =
-      AacDecoder::Create(aac_decoder_config, kTwoChannels, kNumSamplesPerFrame);
+  auto aac_decoder = AacDecoder::Create(aac_decoder_config,
+                                        SubstreamChannelCount::MakeCoupled(),
+                                        kNumSamplesPerFrame);
 
   EXPECT_THAT(aac_decoder, IsOkAndHolds(Not(IsNull())));
 }
 
 TEST(DecodeAudioFrame, FailsForEmptyFrame) {
-  const AacDecoderConfig aac_decoder_config =
-      CreateAacDecoderConfig(kSampleRate);
-  auto aac_decoder =
-      AacDecoder::Create(aac_decoder_config, kTwoChannels, kNumSamplesPerFrame);
+  const AacDecoderConfig aac_decoder_config = CreateAacDecoderConfig(k48000);
+  auto aac_decoder = AacDecoder::Create(aac_decoder_config,
+                                        SubstreamChannelCount::MakeCoupled(),
+                                        kNumSamplesPerFrame);
   ASSERT_THAT(aac_decoder, IsOkAndHolds(Not(IsNull())));
 
   constexpr absl::Span<const uint8_t> kEmptyFrame;

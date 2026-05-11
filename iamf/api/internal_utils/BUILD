@@ -14,6 +14,7 @@ cc_library(
         "//iamf/include/iamf_tools:iamf_decoder_interface",
         "//iamf/include/iamf_tools:iamf_tools_api_types",
         "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/types:span",
     ],
 )
@@ -24,19 +25,18 @@ cc_test(
     deps = [
         ":internal_utils",
         "//iamf/cli:audio_element_with_data",
+        "//iamf/cli:descriptor_obus",
         "//iamf/cli:wav_writer",
         "//iamf/cli/tests:cli_test_utils",
         "//iamf/include/iamf_tools:iamf_decoder_factory",
         "//iamf/include/iamf_tools:iamf_decoder_interface",
         "//iamf/include/iamf_tools:iamf_tools_api_types",
         "//iamf/obu:audio_frame",
-        "//iamf/obu:codec_config",
         "//iamf/obu:ia_sequence_header",
-        "//iamf/obu:mix_presentation",
         "//iamf/obu:obu_header",
         "//iamf/obu:types",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 

@@ -21,6 +21,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -91,7 +92,16 @@ absl::StatusOr<bool> IsExpandedLoudspeakerLayoutBasedOnSoundSystem(
     case kExpandedLayoutStereoTpSi:
     case kExpandedLayoutTop6Ch:
       return layout == kSoundSystem13_6_9_0;
-    case kExpandedLayoutReserved13:
+    case kExpandedLayout10_2_9_3:
+    case kExpandedLayoutLfePair:
+    case kExpandedLayoutBottom3Ch:
+      return layout == kSoundSystemH_9_10_3;
+    case kExpandedLayout7_1_5_4Ch:
+    case kExpandedLayoutBottom4Ch:
+    case kExpandedLayoutTop1Ch:
+    case kExpandedLayoutTop5Ch:
+      return layout == kSoundSystem14_5_7_4;
+    case kExpandedLayoutReserved20:
     case kExpandedLayoutReserved255:
     default:
       return absl::InvalidArgumentError(absl::StrCat(
@@ -100,7 +110,7 @@ absl::StatusOr<bool> IsExpandedLoudspeakerLayoutBasedOnSoundSystem(
   }
 }
 
-absl::StatusOr<bool> CanChannelAudioLayerConfigPassThroguhToLayout(
+absl::StatusOr<bool> CanChannelAudioLayerConfigPassThroughToLayout(
     const ChannelAudioLayerConfig& channel_config, const Layout& layout) {
   switch (layout.layout_type) {
     case Layout::kLayoutTypeLoudspeakersSsConvention:
@@ -134,7 +144,7 @@ absl::StatusOr<ChannelAudioLayerConfig> FindEquivalentLayer(
     const Layout& layout) {
   for (const auto& channel_audio_layer_config :
        scalable_channel_layout_config.channel_audio_layer_configs) {
-    const auto can_pass_through = CanChannelAudioLayerConfigPassThroguhToLayout(
+    const auto can_pass_through = CanChannelAudioLayerConfigPassThroughToLayout(
         channel_audio_layer_config, layout);
     if (!can_pass_through.ok()) {
       return can_pass_through.status();
@@ -177,7 +187,7 @@ AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
 absl::Status AudioElementRendererPassThrough::RenderSamples(
     absl::Span<const absl::Span<const InternalSampleType>> samples_to_render) {
   rendered_samples_.resize(samples_to_render.size());
-  for (int c = 0; c < samples_to_render.size(); c++) {
+  for (size_t c = 0; c < samples_to_render.size(); c++) {
     rendered_samples_[c].insert(rendered_samples_[c].end(),
                                 samples_to_render[c].begin(),
                                 samples_to_render[c].end());

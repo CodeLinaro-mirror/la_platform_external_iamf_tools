@@ -27,13 +27,14 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/cli_util.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
@@ -92,8 +93,7 @@ absl::Status UpdateParameterState(
 
 absl::StatusOr<std::unique_ptr<ParametersManager> absl_nonnull>
 ParametersManager::Create(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements) {
+    const DescriptorObus::AudioElementsById& audio_elements) {
   // Collect all `DemixingParamDefinition`s and all `ReconGainParamDefinitions`
   // in all Audio Elements. Validate there is no more than one per Audio
   // Element.
@@ -243,7 +243,7 @@ absl::Status ParametersManager::GetReconGainInfoParameterData(
            "i.e. a gain of 0 dB) in all layers";
     for (int i = 0; i < num_layers; ++i) {
       ReconGainElement recon_gain_element;
-      recon_gain_element.recon_gain_flag = DecodedUleb128(0);
+      recon_gain_element.recon_gain_flag = 0;
       std::fill(recon_gain_element.recon_gain.begin(),
                 recon_gain_element.recon_gain.end(), 255);
       recon_gain_info_parameter_data.recon_gain_elements.push_back(
@@ -269,7 +269,7 @@ absl::Status ParametersManager::GetReconGainInfoParameterData(
 
     for (int i = 0; i < num_layers; ++i) {
       ReconGainElement recon_gain_element;
-      recon_gain_element.recon_gain_flag = DecodedUleb128(0);
+      recon_gain_element.recon_gain_flag = 0;
       std::fill(recon_gain_element.recon_gain.begin(),
                 recon_gain_element.recon_gain.end(), 255);
       recon_gain_info_parameter_data.recon_gain_elements.push_back(
@@ -294,13 +294,13 @@ absl::Status ParametersManager::GetReconGainInfoParameterData(
 }
 
 void ParametersManager::AddDemixingParameterBlock(
-    const ParameterBlockWithData* parameter_block) {
+    const ParameterBlockWithData* absl_nonnull parameter_block) {
   demixing_parameter_blocks_[parameter_block->obu->parameter_id_] =
       parameter_block;
 }
 
 void ParametersManager::AddReconGainParameterBlock(
-    const ParameterBlockWithData* parameter_block) {
+    const ParameterBlockWithData* absl_nonnull parameter_block) {
   recon_gain_parameter_blocks_[parameter_block->obu->parameter_id_] =
       parameter_block;
 }

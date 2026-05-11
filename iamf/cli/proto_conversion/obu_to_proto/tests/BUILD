@@ -13,7 +13,7 @@ cc_test(
         "//iamf/obu:ia_sequence_header",
         "//iamf/obu:obu_header",
         "@abseil-cpp//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -25,9 +25,8 @@ cc_test(
         "//iamf/cli/proto_conversion:proto_utils",
         "//iamf/cli/proto_conversion/obu_to_proto:obu_header_metadata_generator",
         "//iamf/obu:obu_header",
-        "//iamf/obu:types",
         "@abseil-cpp//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -39,13 +38,12 @@ cc_test(
         "//iamf/cli/proto:parameter_data_cc_proto",
         "//iamf/cli/proto:user_metadata_cc_proto",
         "//iamf/cli/proto_conversion/obu_to_proto:parameter_block_metadata_generator",
-        "//iamf/obu:param_definitions",
         "//iamf/obu:parameter_block",
         "//iamf/obu:parameter_data",
         "//iamf/obu:types",
+        "//iamf/obu/param_definitions:param_definition_base",
         "@abseil-cpp//absl/status:status_matchers",
-        "@abseil-cpp//absl/strings:string_view",
-        "@com_google_googletest//:gtest_main",
+        "@googletest//:gtest_main",
     ],
 )
 

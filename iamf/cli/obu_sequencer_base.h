@@ -17,17 +17,15 @@
 #include <optional>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/types/span.h"
-#include "iamf/cli/audio_element_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/temporal_unit_view.h"
 #include "iamf/common/leb_generator.h"
 #include "iamf/common/write_bit_buffer.h"
 #include "iamf/obu/arbitrary_obu.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
-#include "iamf/obu/mix_presentation.h"
+#include "iamf/obu/metadata_obu.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -84,6 +82,7 @@ class ObuSequencerBase {
   /*!\brief Gathers statistics on and pushes the OBUs to some output.
    *
    * \param ia_sequence_header_obu IA Sequence Header OBU to write.
+   * \param metadata_obus Metadata OBUs to write.
    * \param codec_config_obus Codec Config OBUs to write.
    * \param audio_elements Audio Element OBUs with data to write.
    * \param mix_presentation_obus Mix Presentation OBUs to write.
@@ -92,9 +91,10 @@ class ObuSequencerBase {
    */
   absl::Status PushDescriptorObus(
       const IASequenceHeaderObu& ia_sequence_header_obu,
-      const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-      const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-      const std::list<MixPresentationObu>& mix_presentation_obus,
+      const std::list<MetadataObu>& metadata_obus,
+      const DescriptorObus::CodecConfigsById& codec_config_obus,
+      const DescriptorObus::AudioElementsById& audio_elements,
+      const DescriptorObus::MixPresentationObus& mix_presentation_obus,
       const std::list<ArbitraryObu>& arbitrary_obus);
 
   /*!\brief Gathers statistics on and pushes the temporal unit to some output.
@@ -107,6 +107,7 @@ class ObuSequencerBase {
   /*!\brief Finalizes the descriptor OBUs and closes the output.
    *
    * \param ia_sequence_header_obu IA Sequence Header OBU to write.
+   * \param metadata_obus Metadata OBUs to write.
    * \param codec_config_obus Codec Config OBUs to write.
    * \param audio_elements Audio Element OBUs with data to write.
    * \param mix_presentation_obus Mix Presentation OBUs to write.
@@ -115,9 +116,10 @@ class ObuSequencerBase {
    */
   absl::Status UpdateDescriptorObusAndClose(
       const IASequenceHeaderObu& ia_sequence_header_obu,
-      const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-      const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-      const std::list<MixPresentationObu>& mix_presentation_obus,
+      const std::list<MetadataObu>& metadata_obus,
+      const DescriptorObus::CodecConfigsById& codec_config_obus,
+      const DescriptorObus::AudioElementsById& audio_elements,
+      const DescriptorObus::MixPresentationObus& mix_presentation_obus,
       const std::list<ArbitraryObu>& arbitrary_obus);
 
   /*!\brief Signals that no more data is coming, and closes the output.
@@ -162,11 +164,12 @@ class ObuSequencerBase {
    *
    * \param timestamp Start timestamp of the temporal unit.
    * \param num_samples Number of samples in the temporal unit.
+   * \param is_key_frame Whether the temporal unit is a key frame.
    * \param temporal_unit Temporal unit to push.
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   virtual absl::Status PushSerializedTemporalUnit(
-      InternalTimestamp timestamp, int num_samples,
+      InternalTimestamp timestamp, int num_samples, bool is_key_frame,
       absl::Span<const uint8_t> temporal_unit) = 0;
 
   /*!\brief Pushes the finalized descriptor OBUs to some output.
@@ -199,11 +202,12 @@ class ObuSequencerBase {
    *
    * \param temporal_unit Temporal unit to push.
    * \param serialized_temporal_unit Serialized temporla unit.
+   * \param is_key_frame Whether the temporal unit is a key frame.
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   absl::Status HandleInitialTemporalUnits(
       const TemporalUnitView& temporal_unit,
-      absl::Span<const uint8_t> serialized_temporal_unit);
+      absl::Span<const uint8_t> serialized_temporal_unit, bool is_key_frame);
 
   enum State {
     // Initial state.
@@ -247,6 +251,7 @@ class ObuSequencerBase {
   struct SerializedTemporalUnit {
     InternalTimestamp start_timestamp;
     uint32_t num_untrimmed_samples;
+    bool is_key_frame;
     std::vector<uint8_t> data;
   };
   std::list<SerializedTemporalUnit> delayed_temporal_units_;

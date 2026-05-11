@@ -15,7 +15,6 @@
 #include <optional>
 #include <vector>
 
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -29,12 +28,12 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
 
 using iamf_tools_cli_proto::IASequenceHeaderObuMetadata;
 
 IASequenceHeaderObuMetadata GetSimpleProfileMetadata() {
   IASequenceHeaderObuMetadata metadata;
-  metadata.set_ia_code(IASequenceHeaderObu::kIaCode);
   metadata.set_primary_profile(iamf_tools_cli_proto::PROFILE_VERSION_SIMPLE);
   metadata.set_additional_profile(iamf_tools_cli_proto::PROFILE_VERSION_SIMPLE);
   return metadata;
@@ -99,42 +98,38 @@ TEST(Generate, SetsExtensionHeader) {
   EXPECT_THAT(generator.Generate(output_obu), IsOk());
   ASSERT_TRUE(output_obu.has_value());
 
-  EXPECT_EQ(output_obu->header_.obu_extension_flag, true);
-  EXPECT_EQ(output_obu->header_.extension_header_size, 5);
+  EXPECT_EQ(output_obu->header_.GetExtensionHeaderFlag(), true);
+  EXPECT_EQ(output_obu->header_.GetExtensionHeaderSize(), 5);
   EXPECT_EQ(output_obu->header_.extension_header_bytes,
             std::vector<uint8_t>({'e', 'x', 't', 'r', 'a'}));
 }
 
-TEST(Generate, SetsInvalidIaCode) {
+TEST(Generate, IgnoredDeprecatedInvalidIaCode) {
   auto metadata = GetSimpleProfileMetadata();
   metadata.set_ia_code(0x12345678);
 
   std::optional<IASequenceHeaderObu> output_obu;
   const IaSequenceHeaderGenerator generator(metadata);
 
-  // IAMF requires `ia_code == IASequenceHeaderObu::kIaCode`. But the generator
-  // does not validate OBU requirements.
+  // The invalid IA code is automatically fixed.
   EXPECT_THAT(generator.Generate(output_obu), IsOk());
   ASSERT_TRUE(output_obu.has_value());
-  EXPECT_FALSE(output_obu->Validate().ok());
+  EXPECT_THAT(output_obu->Validate(), IsOk());
 }
 
-TEST(Generate, SetsPrimaryProfileBase) {
+struct ProfileVersionTestCase {
+  iamf_tools_cli_proto::ProfileVersion input_profile_version;
+  ProfileVersion expected_profile_version;
+};
+
+class ProfileVersionTest
+    : public testing::TestWithParam<ProfileVersionTestCase> {};
+
+TEST_P(ProfileVersionTest, SetsPrimaryAndAdditionalProfiles) {
+  const ProfileVersionTestCase& test_case = GetParam();
   auto metadata = GetSimpleProfileMetadata();
-  metadata.set_primary_profile(iamf_tools_cli_proto::PROFILE_VERSION_BASE);
-
-  std::optional<IASequenceHeaderObu> output_obu;
-  const IaSequenceHeaderGenerator generator(metadata);
-  EXPECT_THAT(generator.Generate(output_obu), IsOk());
-  ASSERT_TRUE(output_obu.has_value());
-
-  EXPECT_EQ(output_obu->GetPrimaryProfile(), ProfileVersion::kIamfBaseProfile);
-}
-
-TEST(Generate, SetsPrimaryProfileBaseEnhanced) {
-  auto metadata = GetSimpleProfileMetadata();
-  metadata.set_primary_profile(
-      iamf_tools_cli_proto::PROFILE_VERSION_BASE_ENHANCED);
+  metadata.set_primary_profile(test_case.input_profile_version);
+  metadata.set_additional_profile(test_case.input_profile_version);
 
   std::optional<IASequenceHeaderObu> output_obu;
   const IaSequenceHeaderGenerator generator(metadata);
@@ -142,8 +137,34 @@ TEST(Generate, SetsPrimaryProfileBaseEnhanced) {
   ASSERT_TRUE(output_obu.has_value());
 
   EXPECT_EQ(output_obu->GetPrimaryProfile(),
-            ProfileVersion::kIamfBaseEnhancedProfile);
+            test_case.expected_profile_version);
+  EXPECT_EQ(output_obu->GetAdditionalProfile(),
+            test_case.expected_profile_version);
 }
+
+INSTANTIATE_TEST_SUITE_P(SetsIamfV1_0_0_ErrataProfiles, ProfileVersionTest,
+                         testing::ValuesIn<ProfileVersionTestCase>(
+                             {{iamf_tools_cli_proto::PROFILE_VERSION_SIMPLE,
+                               ProfileVersion::kIamfSimpleProfile},
+                              {iamf_tools_cli_proto::PROFILE_VERSION_BASE,
+                               ProfileVersion::kIamfBaseProfile}}));
+
+INSTANTIATE_TEST_SUITE_P(
+    SetsIamfV1_1_0Profiles, ProfileVersionTest,
+    testing::Values<ProfileVersionTestCase>(
+        {iamf_tools_cli_proto::PROFILE_VERSION_BASE_ENHANCED,
+         ProfileVersion::kIamfBaseEnhancedProfile}));
+
+INSTANTIATE_TEST_SUITE_P(
+    SetsIamfv2_0_0DraftProfiles, ProfileVersionTest,
+    testing::ValuesIn<ProfileVersionTestCase>({
+        {iamf_tools_cli_proto::PROFILE_VERSION_BASE_ADVANCED,
+         ProfileVersion::kIamfBaseAdvancedProfile},
+        {iamf_tools_cli_proto::PROFILE_VERSION_ADVANCED1,
+         ProfileVersion::kIamfAdvanced1Profile},
+        {iamf_tools_cli_proto::PROFILE_VERSION_ADVANCED2,
+         ProfileVersion::kIamfAdvanced2Profile},
+    }));
 
 TEST(Generate, InvalidWhenPrimaryProfileReserved255) {
   auto metadata = GetSimpleProfileMetadata();
@@ -153,34 +174,7 @@ TEST(Generate, InvalidWhenPrimaryProfileReserved255) {
   std::optional<IASequenceHeaderObu> output_obu;
   const IaSequenceHeaderGenerator generator(metadata);
 
-  EXPECT_FALSE(generator.Generate(output_obu).ok());
-}
-
-TEST(Generate, SetsAdditionalProfileBase) {
-  auto metadata = GetSimpleProfileMetadata();
-  metadata.set_additional_profile(iamf_tools_cli_proto::PROFILE_VERSION_BASE);
-
-  std::optional<IASequenceHeaderObu> output_obu;
-  const IaSequenceHeaderGenerator generator(metadata);
-  EXPECT_THAT(generator.Generate(output_obu), IsOk());
-  ASSERT_TRUE(output_obu.has_value());
-
-  EXPECT_EQ(output_obu->GetAdditionalProfile(),
-            ProfileVersion::kIamfBaseProfile);
-}
-
-TEST(Generate, SetsAdditionalProfileBaseEnhanced) {
-  auto metadata = GetSimpleProfileMetadata();
-  metadata.set_additional_profile(
-      iamf_tools_cli_proto::PROFILE_VERSION_BASE_ENHANCED);
-
-  std::optional<IASequenceHeaderObu> output_obu;
-  const IaSequenceHeaderGenerator generator(metadata);
-  EXPECT_THAT(generator.Generate(output_obu), IsOk());
-  ASSERT_TRUE(output_obu.has_value());
-
-  EXPECT_EQ(output_obu->GetAdditionalProfile(),
-            ProfileVersion::kIamfBaseEnhancedProfile);
+  EXPECT_THAT(generator.Generate(output_obu), Not(IsOk()));
 }
 
 TEST(Generate, SetsAdditionalProfileReserved255) {
@@ -191,7 +185,7 @@ TEST(Generate, SetsAdditionalProfileReserved255) {
   std::optional<IASequenceHeaderObu> output_obu;
   const IaSequenceHeaderGenerator generator(metadata);
 
-  EXPECT_FALSE(generator.Generate(output_obu).ok());
+  EXPECT_THAT(generator.Generate(output_obu), Not(IsOk()));
 }
 
 TEST(Generate, InvalidWhenEnumIsInvalid) {
@@ -201,7 +195,7 @@ TEST(Generate, InvalidWhenEnumIsInvalid) {
 
   std::optional<IASequenceHeaderObu> unused_output_obu;
   const IaSequenceHeaderGenerator generator(metadata);
-  EXPECT_FALSE(generator.Generate(unused_output_obu).ok());
+  EXPECT_THAT(generator.Generate(unused_output_obu), Not(IsOk()));
 }
 
 TEST(Generate, NoIaSequenceHeaderObus) {

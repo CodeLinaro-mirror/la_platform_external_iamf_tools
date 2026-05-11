@@ -193,6 +193,76 @@ TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughFor9_1_6) {
       nullptr);
 }
 
+TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughFor10_2_9_3) {
+  EXPECT_NE(
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              kExpandedLayout10_2_9_3),
+          GetScalableLayoutForSoundSystem(kSoundSystemH_9_10_3),
+          kFourSamplesPerFrame),
+      nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughForLfePair) {
+  EXPECT_NE(
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              kExpandedLayoutLfePair),
+          GetScalableLayoutForSoundSystem(kSoundSystemH_9_10_3),
+          kFourSamplesPerFrame),
+      nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughForBottom3Ch) {
+  EXPECT_NE(
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              kExpandedLayoutBottom3Ch),
+          GetScalableLayoutForSoundSystem(kSoundSystemH_9_10_3),
+          kFourSamplesPerFrame),
+      nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughFor7_1_5_4Ch) {
+  EXPECT_NE(
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              kExpandedLayout7_1_5_4Ch),
+          GetScalableLayoutForSoundSystem(kSoundSystem14_5_7_4),
+          kFourSamplesPerFrame),
+      nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughForBottom4Ch) {
+  EXPECT_NE(
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              kExpandedLayoutBottom4Ch),
+          GetScalableLayoutForSoundSystem(kSoundSystem14_5_7_4),
+          kFourSamplesPerFrame),
+      nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughForTop1Ch) {
+  EXPECT_NE(
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              kExpandedLayoutTop1Ch),
+          GetScalableLayoutForSoundSystem(kSoundSystem14_5_7_4),
+          kFourSamplesPerFrame),
+      nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig, SupportsPassThroughForTop5Ch) {
+  EXPECT_NE(
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              kExpandedLayoutTop5Ch),
+          GetScalableLayoutForSoundSystem(kSoundSystem14_5_7_4),
+          kFourSamplesPerFrame),
+      nullptr);
+}
+
 TEST(CreateFromScalableChannelLayoutConfig,
      SupportsPassThroughFromTop6ChTo9_1_6) {
   EXPECT_NE(
@@ -422,6 +492,50 @@ TEST(RenderLabeledFrame, RendersPassThroughTop6Ch) {
       {0, 0},         {0, 0},         {0, 0},         {0, 0},
       {0, 0},         {0, 0},         {0.010, 0.110}, {0.011, 0.111},
       {0.012, 0.112}, {0.013, 0.113}, {0.014, 0.114}, {0.015, 0.115}};
+  EXPECT_THAT(rendered_samples, InternalSamples2DMatch(expected_samples));
+}
+
+TEST(RenderLabeledFrame, RendersPassThroughLfePair) {
+  const LabeledFrame kLfePairLabeledFrame = {
+      .label_to_samples = {{kLFE, {0.010, 0.110}}, {kLFE2, {0.011, 0.111}}}};
+  auto pass_through_renderer =
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              ChannelAudioLayerConfig::kExpandedLayoutLfePair),
+          GetScalableLayoutForSoundSystem(kSoundSystemH_9_10_3),
+          kFourSamplesPerFrame);
+
+  std::vector<std::vector<InternalSampleType>> rendered_samples;
+  RenderAndFlushExpectOk(kLfePairLabeledFrame, pass_through_renderer.get(),
+                         rendered_samples);
+
+  std::vector<std::vector<InternalSampleType>> expected_samples(
+      24, std::vector<InternalSampleType>(2));
+  constexpr size_t kLfeIndex = 3;
+  constexpr size_t kLfe2Index = 9;
+  expected_samples[kLfeIndex] = {0.010, 0.110};
+  expected_samples[kLfe2Index] = {0.011, 0.111};
+  EXPECT_THAT(rendered_samples, InternalSamples2DMatch(expected_samples));
+}
+
+TEST(RenderLabeledFrame, RendersPassThroughTop1Ch) {
+  const LabeledFrame kTp1ChLabeledFrame = {
+      .label_to_samples = {{kTpC, {0.010, 0.110}}}};
+  auto pass_through_renderer =
+      AudioElementRendererPassThrough::CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              ChannelAudioLayerConfig::kExpandedLayoutTop1Ch),
+          GetScalableLayoutForSoundSystem(kSoundSystem14_5_7_4),
+          kFourSamplesPerFrame);
+
+  std::vector<std::vector<InternalSampleType>> rendered_samples;
+  RenderAndFlushExpectOk(kTp1ChLabeledFrame, pass_through_renderer.get(),
+                         rendered_samples);
+
+  std::vector<std::vector<InternalSampleType>> expected_samples(
+      17, std::vector<InternalSampleType>(2));
+  constexpr size_t kTpCIndex = 15;
+  expected_samples[kTpCIndex] = {0.010, 0.110};
   EXPECT_THAT(rendered_samples, InternalSamples2DMatch(expected_samples));
 }
 

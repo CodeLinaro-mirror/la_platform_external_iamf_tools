@@ -44,12 +44,19 @@ struct FlacStreamInfoStrictConstraints {
   // per-substream basis based on the audio element.
   static constexpr uint8_t kNumberOfChannels = 1;
 
-  // Acceptable ranges for sample_rate, bits_per_sample, and
-  // totals_samples_in_stream from the FLAC documentation.
-  static constexpr uint32_t kMinSampleRate = 1;
-  static constexpr uint32_t kMaxSampleRate = 655350;
-  static constexpr uint8_t kMinBitsPerSample = 3;
-  static constexpr uint8_t kMaxBitsPerSample = 31;
+  // Acceptable minimum and maximum values for sample_rate, bits_per_sample. In
+  // reality IAMF restricts these to discrete values.
+  static constexpr uint32_t kMinSampleRate = 8000;
+  static constexpr uint32_t kMaxSampleRate = 192000;
+  // IAMF supports 16-bit through 32-bit FLAC.
+  static constexpr uint8_t kMinBitsPerSample = 16;
+  static constexpr uint8_t kMaxBitsPerSample = 32;
+  // In the bitstream, bit-depth is serialized as one less than the value it
+  // represents.
+  static constexpr uint8_t kMinSerializedBitsPerSample = kMinBitsPerSample - 1;
+  static constexpr uint8_t kMaxSerializedBitsPerSample = kMaxBitsPerSample - 1;
+
+  // Acceptable ranges for totals_samples_in_stream from the FLAC documentation.
   // FLAC allows a value of 0 to represent an unknown total number of samples.
   static constexpr uint64_t kMinTotalSamplesInStream = 0;
   static constexpr uint64_t kMaxTotalSamplesInStream = 0xfffffffff;
@@ -70,6 +77,10 @@ struct FlacStreamInfoLooseConstraints {
   static constexpr std::array<uint8_t, 16> kMd5Signature = {0};
 };
 
+/*!\brief Stream info portion of a metadata block described in the FLAC spec.
+ *
+ * Enumeration, ranges, and offsets are stored based on the values in FLAC spec.
+ */
 struct FlacMetaBlockStreamInfo {
   friend bool operator==(const FlacMetaBlockStreamInfo& lhs,
                          const FlacMetaBlockStreamInfo& rhs) = default;

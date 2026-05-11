@@ -70,7 +70,7 @@ void ReadUnsignedLiteralBits(const std::vector<uint8_t>& bit_buffer,
                              int64_t& buffer_bit_offset,
                              int64_t& remaining_bits_to_read,
                              uint64_t& output) {
-  while (((buffer_bit_offset / 8) < bit_buffer.size()) &&
+  while ((static_cast<uint64_t>(buffer_bit_offset / 8) < bit_buffer.size()) &&
          remaining_bits_to_read > 0 && (buffer_bit_offset < buffer_size)) {
     uint8_t upper_bit = GetUpperBit(buffer_bit_offset, bit_buffer);
     output <<= 1;
@@ -85,7 +85,7 @@ void ReadUnsignedLiteralBytes(const std::vector<uint8_t>& bit_buffer,
                               int64_t& buffer_bit_offset,
                               int64_t& remaining_bits_to_read,
                               uint64_t& output) {
-  while (((buffer_bit_offset / 8) < bit_buffer.size()) &&
+  while ((static_cast<uint64_t>(buffer_bit_offset / 8) < bit_buffer.size()) &&
          remaining_bits_to_read > 0) {
     output <<= 8;
     output |= static_cast<uint64_t>(bit_buffer.at(buffer_bit_offset / 8));
@@ -183,6 +183,27 @@ absl::Status ReadBitBuffer::ReadSigned16(int16_t& output) {
   return absl::OkStatus();
 }
 
+// Reads an 8-bit signed integer in two's complement form from the read buffer.
+absl::Status ReadBitBuffer::ReadSigned8(int8_t& output) {
+  uint64_t value;
+  RETURN_IF_NOT_OK(ReadUnsignedLiteral(8, value));
+  output = static_cast<int8_t>(value);
+  return absl::OkStatus();
+}
+
+// Reads a 9-bit signed integer in two's complement form from the read buffer.
+absl::Status ReadBitBuffer::ReadSigned9(int16_t& output) {
+  uint64_t value;
+  RETURN_IF_NOT_OK(ReadUnsignedLiteral(9, value));
+  // Sign extend from 9 bits to 16 bits.
+  if (value & 0x100) {
+    output = static_cast<int16_t>(value | 0xfe00);
+  } else {
+    output = static_cast<int16_t>(value);
+  }
+  return absl::OkStatus();
+}
+
 // Reads a null terminated C-style string from the buffer.
 absl::Status ReadBitBuffer::ReadString(std::string& output) {
   // Read up to the first `kIamfMaxStringSize` characters. Exit after seeing the
@@ -209,7 +230,7 @@ absl::Status ReadBitBuffer::ReadULeb128(DecodedUleb128& uleb128) {
 
 absl::Status ReadBitBuffer::ReadULeb128(DecodedUleb128& uleb128,
                                         int8_t& encoded_uleb128_size) {
-  static const ByteAccumulator little_endian_accumulator =
+  const ByteAccumulator little_endian_accumulator =
       [&](uint64_t byte, int index, uint64_t& accumulated_value) {
         accumulated_value |= (byte & 0x7f) << (7 * index);
       };
@@ -222,7 +243,7 @@ absl::Status ReadBitBuffer::ReadULeb128(DecodedUleb128& uleb128,
 
 absl::Status ReadBitBuffer::ReadIso14496_1Expanded(uint32_t max_class_size,
                                                    uint32_t& size_of_instance) {
-  static const ByteAccumulator big_endian_accumulator =
+  const ByteAccumulator big_endian_accumulator =
       [](uint64_t byte, int /*index*/, uint64_t& accumulated_value) {
         accumulated_value = accumulated_value << 7 | (byte & 0x7f);
       };
@@ -396,8 +417,9 @@ MemoryBasedReadBitBuffer::CreateFromSpan(absl::Span<const uint8_t> source) {
 
 absl::Status MemoryBasedReadBitBuffer::LoadBytesToBuffer(int64_t starting_byte,
                                                          int64_t num_bytes) {
-  if (starting_byte > source_vector_.size() ||
-      (starting_byte + num_bytes) > source_vector_.size()) {
+  if (static_cast<uint64_t>(starting_byte) > source_vector_.size() ||
+      (static_cast<uint64_t>(starting_byte) + num_bytes) >
+          source_vector_.size()) {
     return absl::InvalidArgumentError(
         "Invalid starting or ending position to read from the vector");
   }
@@ -490,7 +512,7 @@ absl::Status StreamBasedReadBitBuffer::PushBytes(
 // while simultaneously being less time-efficient (since it takes time to remove
 // elements from the source vector).
 absl::Status StreamBasedReadBitBuffer::Flush(int64_t num_bytes) {
-  if (num_bytes > source_vector_.size()) {
+  if (static_cast<uint64_t>(num_bytes) > source_vector_.size()) {
     return absl::InvalidArgumentError(
         "Cannot flush more bytes than are in the source.");
   }

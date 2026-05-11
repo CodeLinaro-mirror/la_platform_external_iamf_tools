@@ -29,17 +29,18 @@
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "iamf/cli/audio_frame_with_data.h"
-#include "iamf/cli/descriptor_obu_parser.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/iamf_components.h"
 #include "iamf/cli/loudness_calculator_factory_base.h"
 #include "iamf/cli/obu_processor.h"
-#include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/arbitrary_obu.pb.h"
 #include "iamf/cli/proto/audio_element.pb.h"
 #include "iamf/cli/proto/codec_config.pb.h"
+#include "iamf/cli/proto/encoder_control_metadata.pb.h"
 #include "iamf/cli/proto/ia_sequence_header.pb.h"
+#include "iamf/cli/proto/metadata_obu.pb.h"
 #include "iamf/cli/proto/mix_presentation.pb.h"
+#include "iamf/cli/proto/output_audio_format.pb.h"
 #include "iamf/cli/proto/test_vector_metadata.pb.h"
 #include "iamf/cli/proto/user_metadata.pb.h"
 #include "iamf/cli/renderer_factory.h"
@@ -76,6 +77,10 @@ using ::testing::NotNull;
 using ::testing::Pointee;
 using ::testing::Return;
 using ::testing::SizeIs;
+
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 constexpr DecodedUleb128 kCodecConfigId = 200;
 constexpr DecodedUleb128 kAudioElementId = 300;
@@ -114,6 +119,17 @@ void AddIaSequenceHeader(UserMetadata& user_metadata) {
         additional_profile: PROFILE_VERSION_BASE
       )pb",
       user_metadata.add_ia_sequence_header_metadata()));
+}
+
+void AddMetadataObu(UserMetadata& user_metadata) {
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        metadata_itu_t_t35: {
+          itu_t_t35_country_code: 0xFF
+          itu_t_t35_country_code_extension_byte: 1
+        }
+      )pb",
+      user_metadata.add_metadata_obu_metadata()));
 }
 
 void AddCodecConfig(UserMetadata& user_metadata) {
@@ -337,11 +353,11 @@ class IamfEncoderTest : public ::testing::Test {
 TEST_F(IamfEncoderTest, CreateFailsOnEmptyUserMetadata) {
   user_metadata_.Clear();
 
-  EXPECT_FALSE(IamfEncoder::Create(user_metadata_, renderer_factory_.get(),
-                                   loudness_calculator_factory_.get(),
-                                   sample_processor_factory_,
-                                   obu_sequencer_factory_)
-                   .ok());
+  EXPECT_THAT(
+      IamfEncoder::Create(user_metadata_, renderer_factory_.get(),
+                          loudness_calculator_factory_.get(),
+                          sample_processor_factory_, obu_sequencer_factory_),
+      Not(IsOk()));
 }
 
 TEST_F(IamfEncoderTest, GetRedundatantDescriptorObusIsUnimplemented) {
@@ -358,6 +374,7 @@ TEST_F(IamfEncoderTest, GetRedundatantDescriptorObusIsUnimplemented) {
 
 TEST_F(IamfEncoderTest, CreateGeneratesDescriptorObus) {
   SetupDescriptorObus();
+  AddMetadataObu(user_metadata_);
   auto iamf_encoder = CreateExpectOk();
   // Get the serialized descriptor OBUs.
   std::vector<uint8_t> output_obus;
@@ -376,13 +393,13 @@ TEST_F(IamfEncoderTest, CreateGeneratesDescriptorObus) {
                                             rb.get(), output_insufficient_data);
   ASSERT_NE(obu_processor, nullptr);
   EXPECT_FALSE(output_insufficient_data);
-  // Check that the expected OBUs are present.
+  // Check that the expected OBU views are present.
   EXPECT_FALSE(get_descriptors_obus_are_finalized);
-  EXPECT_EQ(obu_processor->ia_sequence_header_.GetPrimaryProfile(),
+  EXPECT_EQ(obu_processor->GetIaSequenceHeaderView().GetPrimaryProfile(),
             kExpectedPrimaryProfile);
-  EXPECT_THAT(obu_processor->codec_config_obus_, Pointee(SizeIs(1)));
-  EXPECT_THAT(obu_processor->audio_elements_, Pointee(SizeIs(1)));
-  EXPECT_EQ(obu_processor->mix_presentations_.size(), 1);
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(), SizeIs(1));
+  EXPECT_THAT(obu_processor->GetAudioElementsView(), SizeIs(1));
+  EXPECT_THAT(obu_processor->GetMixPresentationObusView(), SizeIs(1));
   // Also, check the equivalent in the deprecated getters.
   EXPECT_EQ(iamf_encoder.GetAudioElements().size(), 1);
   bool get_mix_presentation_obus_are_finalized = false;
@@ -568,20 +585,18 @@ TEST_F(IamfEncoderTest, SafeToUseAfterMove) {
   EXPECT_THAT(rb->PushBytes(MakeConstSpan(output_obus)), IsOk());
 
   // Collect the full IA Sequence.
-  DescriptorObuParser::ParsedDescriptorObus parsed_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  std::list<ParameterBlockWithData> parameter_blocks;
-  EXPECT_THAT(CollectObusFromIaSequence(*rb, parsed_obus, audio_frames,
-                                        parameter_blocks),
-              IsOk());
-  // Check that the OBUs look reasonable.
-  EXPECT_EQ(parsed_obus.ia_sequence_header.GetPrimaryProfile(),
+  auto collected_obus = CollectObusFromIaSequence(*rb);
+  ASSERT_THAT(collected_obus, IsOk());
+  ASSERT_THAT(collected_obus->obu_processor, NotNull());
+  const auto& obu_processor = *collected_obus->obu_processor;
+  // Check that the OBU views look reasonable.
+  EXPECT_EQ(obu_processor.GetIaSequenceHeaderView().GetPrimaryProfile(),
             kExpectedPrimaryProfile);
-  EXPECT_THAT(parsed_obus.codec_config_obus, Pointee(SizeIs(1)));
-  EXPECT_THAT(parsed_obus.audio_elements, Pointee(SizeIs(1)));
-  EXPECT_EQ(parsed_obus.mix_presentation_obus.size(), 1);
-  EXPECT_EQ(audio_frames.size(), 1);
-  EXPECT_EQ(parameter_blocks.size(), 1);
+  EXPECT_THAT(obu_processor.GetCodecConfigsByIdView(), SizeIs(1));
+  EXPECT_THAT(obu_processor.GetAudioElementsView(), SizeIs(1));
+  EXPECT_THAT(obu_processor.GetMixPresentationObusView(), SizeIs(1));
+  EXPECT_THAT(collected_obus->audio_frames, SizeIs(1));
+  EXPECT_THAT(collected_obus->parameter_blocks, SizeIs(1));
 }
 
 TEST_F(IamfEncoderTest, CallingFinalizeEncodeTwiceSucceeds) {
@@ -645,7 +660,7 @@ GetLoudnessCalculatorWhichReturnsIntegratedLoudness(
 }
 
 void ExpectFirstLayoutIntegratedLoudnessIs(
-    const std::list<MixPresentationObu>& mix_presentation_obus,
+    const MixPresentationObus& mix_presentation_obus,
     int16_t expected_integrated_loudness) {
   ASSERT_FALSE(mix_presentation_obus.empty());
   EXPECT_EQ(mix_presentation_obus.front()
@@ -814,9 +829,9 @@ TEST_F(IamfEncoderTest, OutputSampleProcessorFactoryIgnoresBitDepthOverride) {
   SetupDescriptorObus();
   constexpr uint32_t kExpectedSampleProcessorFactoryCalledBitDepth =
       kExpectedPcmBitDepth;
-  constexpr uint32_t kIgnoredBitDepthOverride = 255;
-  user_metadata_.mutable_test_vector_metadata()
-      ->set_output_wav_file_bit_depth_override(kIgnoredBitDepthOverride);
+  user_metadata_.mutable_encoder_control_metadata()
+      ->set_output_rendered_file_format(
+          iamf_tools_cli_proto::OUTPUT_FORMAT_WAV_BIT_DEPTH_THIRTY_TWO);
   // Wav file writing is done only when the signal can be rendered, based on the
   // resultant wav writers.
   renderer_factory_ = std::make_unique<RendererFactory>();

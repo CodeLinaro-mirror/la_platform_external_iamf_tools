@@ -11,9 +11,12 @@
  */
 #include "iamf/obu/mix_presentation.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/base/no_destructor.h"
@@ -21,6 +24,7 @@
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -31,7 +35,7 @@
 #include "iamf/common/utils/validation_utils.h"
 #include "iamf/common/write_bit_buffer.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/rendering_config.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -80,25 +84,29 @@ absl::Status ValidateAndWriteSubMixAudioElement(
     RETURN_IF_NOT_OK(wb.WriteString(localized_element_annotation));
   }
 
-  // Write out `rendering_config`.
-  RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(
-      static_cast<uint8_t>(element.rendering_config.headphones_rendering_mode),
-      2));
-  RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(
-      static_cast<uint8_t>(element.rendering_config.reserved), 6));
-  RETURN_IF_NOT_OK(wb.WriteUleb128(
-      element.rendering_config.rendering_config_extension_bytes.size()));
-  RETURN_IF_NOT_OK(wb.WriteUint8Span(absl::MakeConstSpan(
-      element.rendering_config.rendering_config_extension_bytes)));
+  RETURN_IF_NOT_OK(element.rendering_config.ValidateAndWrite(wb));
 
   RETURN_IF_NOT_OK(element.element_mix_gain.ValidateAndWrite(wb));
   return absl::OkStatus();
 }
 
-// Writes and validates a `MixPresentationLayout and sets `found_stereo_layout`
-// to if it is a stereo layout.
+bool HasStereoLayout(const std::vector<MixPresentationLayout>& layouts) {
+  for (const auto& layout : layouts) {
+    if (layout.loudness_layout.layout_type ==
+        Layout::kLayoutTypeLoudspeakersSsConvention) {
+      if (std::get<LoudspeakersSsConventionLayout>(
+              layout.loudness_layout.specific_layout)
+              .sound_system ==
+          LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Writes and validates a `MixPresentationLayout`.
 absl::Status ValidateAndWriteLayout(const MixPresentationLayout& layout,
-                                    bool& found_stereo_layout,
                                     WriteBitBuffer& wb) {
   // Write the `loudness_layout` portion of a `MixPresentationLayout`.
   RETURN_IF_NOT_OK(
@@ -110,7 +118,7 @@ absl::Status ValidateAndWriteLayout(const MixPresentationLayout& layout,
     case kLayoutTypeLoudspeakersSsConvention:
       RETURN_IF_NOT_OK(std::get<LoudspeakersSsConventionLayout>(
                            layout.loudness_layout.specific_layout)
-                           .Write(found_stereo_layout, wb));
+                           .Write(wb));
       break;
     case kLayoutTypeReserved0:
     case kLayoutTypeReserved1:
@@ -180,11 +188,10 @@ absl::Status ValidateAndWriteSubMix(DecodedUleb128 count_label,
   RETURN_IF_NOT_OK(wb.WriteUleb128(num_layouts));
 
   // Loop to write the `layouts` array.
-  bool found_stereo_layout = false;
   for (const auto& layout : sub_mix.layouts) {
-    RETURN_IF_NOT_OK(ValidateAndWriteLayout(layout, found_stereo_layout, wb));
+    RETURN_IF_NOT_OK(ValidateAndWriteLayout(layout, wb));
   }
-  if (!found_stereo_layout) {
+  if (!HasStereoLayout(sub_mix.layouts)) {
     return absl::InvalidArgumentError(
         "Every sub-mix must have a stereo layout.");
   }
@@ -269,45 +276,35 @@ absl::Status MixPresentationLayout::ReadAndValidate(ReadBitBuffer& rb) {
   return absl::OkStatus();
 }
 
-absl::Status SubMixAudioElement::ReadAndValidate(const int32_t& count_label,
+absl::Status SubMixAudioElement::ReadAndValidate(const int32_t count_label,
                                                  ReadBitBuffer& rb) {
   // Read the main portion of an `SubMixAudioElement`.
   RETURN_IF_NOT_OK(rb.ReadULeb128(audio_element_id));
-  for (int i = 0; i < count_label; ++i) {
+  for (int32_t i = 0; i < count_label; ++i) {
     std::string localized_element_annotation;
     RETURN_IF_NOT_OK(rb.ReadString(localized_element_annotation));
     localized_element_annotations.push_back(localized_element_annotation);
   }
 
   // Read `rendering_config`.
-  uint8_t headphones_rendering_mode;
-  RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(2, headphones_rendering_mode));
-  rendering_config.headphones_rendering_mode =
-      static_cast<RenderingConfig::HeadphonesRenderingMode>(
-          headphones_rendering_mode);
-
-  uint8_t reserved;
-  RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(6, reserved));
-  rendering_config.reserved = reserved;
-  DecodedUleb128 rendering_config_extension_size;
-  RETURN_IF_NOT_OK(rb.ReadULeb128(rendering_config_extension_size));
-  rendering_config.rendering_config_extension_bytes.resize(
-      rendering_config_extension_size);
-  RETURN_IF_NOT_OK(rb.ReadUint8Span(
-      absl::MakeSpan(rendering_config.rendering_config_extension_bytes)));
+  auto temp_rendering_config = RenderingConfig::CreateFromBuffer(rb);
+  if (!temp_rendering_config.ok()) {
+    return temp_rendering_config.status();
+  }
+  rendering_config = *std::move(temp_rendering_config);
 
   RETURN_IF_NOT_OK(element_mix_gain.ReadAndValidate(rb));
   return absl::OkStatus();
 }
 
-absl::Status MixPresentationSubMix::ReadAndValidate(const int32_t& count_label,
+absl::Status MixPresentationSubMix::ReadAndValidate(int32_t count_label,
                                                     ReadBitBuffer& rb) {
   DecodedUleb128 num_audio_elements;
   RETURN_IF_NOT_OK(rb.ReadULeb128(num_audio_elements));
   // IAMF requires there to be at least one audio element.
   RETURN_IF_NOT_OK(ValidateNotEqual(DecodedUleb128{0}, num_audio_elements,
                                     "num_audio_elements"));
-  for (int i = 0; i < num_audio_elements; ++i) {
+  for (DecodedUleb128 i = 0; i < num_audio_elements; ++i) {
     SubMixAudioElement sub_mix_audio_element;
     RETURN_IF_NOT_OK(sub_mix_audio_element.ReadAndValidate(count_label, rb));
     audio_elements.push_back(sub_mix_audio_element);
@@ -316,11 +313,33 @@ absl::Status MixPresentationSubMix::ReadAndValidate(const int32_t& count_label,
   RETURN_IF_NOT_OK(output_mix_gain.ReadAndValidate(rb));
   DecodedUleb128 num_layouts;
   RETURN_IF_NOT_OK(rb.ReadULeb128(num_layouts));
-  for (int i = 0; i < num_layouts; ++i) {
+  for (DecodedUleb128 i = 0; i < num_layouts; ++i) {
     MixPresentationLayout mix_presentation_layout;
     RETURN_IF_NOT_OK(mix_presentation_layout.ReadAndValidate(rb));
     layouts.push_back(mix_presentation_layout);
   }
+
+  if (!HasStereoLayout(layouts)) {
+    // Strictly speaking, this stream is non-compliant.
+    //
+    // To gracefully decode, and support writing back out any read stream, we
+    // add default stereo layout. Since we don't know the loudness, just try to
+    // guess based on an existing layout.
+    ABSL_LOG(WARNING) << "Section 3.7 requires every sub-mix MUST have a "
+                         "stereo layout. Adding a default stereo layout to "
+                         "continue decoding.";
+
+    layouts.push_back(
+        {.loudness_layout =
+             {.layout_type = Layout::kLayoutTypeLoudspeakersSsConvention,
+              .specific_layout =
+                  LoudspeakersSsConventionLayout{
+                      .sound_system =
+                          LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0}},
+         .loudness =
+             layouts.empty() ? LoudnessInfo() : layouts.back().loudness});
+  }
+
   return absl::OkStatus();
 }
 
@@ -336,6 +355,26 @@ absl::Status ValidateCompliesWithIso639_2(absl::string_view string) {
         "characters. string= ",
         string));
   }
+}
+
+absl::StatusOr<MixPresentationTags> MixPresentationTags::CreateFromBuffer(
+    ReadBitBuffer& rb) {
+  // `num_tags` in the structure is implicit based on the size of `tags`.
+  uint8_t num_tags;
+  RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(8, num_tags));
+  std::vector<Tag> tags;
+  tags.reserve(num_tags);
+  for (int i = 0; i < num_tags; ++i) {
+    std::string tag_name;
+    RETURN_IF_NOT_OK(rb.ReadString(tag_name));
+    std::string tag_value;
+    RETURN_IF_NOT_OK(rb.ReadString(tag_value));
+    tags.push_back({.tag_name = tag_name, .tag_value = tag_value});
+  }
+
+  // For permissive decoding, we choose not to validate the `content_language`
+  // tags. The spec has language about how duplicate tags may be decoded.
+  return MixPresentationTags{.tags = tags};
 }
 
 absl::Status MixPresentationTags::ValidateAndWrite(WriteBitBuffer& wb) const {
@@ -363,33 +402,58 @@ absl::Status MixPresentationTags::ValidateAndWrite(WriteBitBuffer& wb) const {
 
   return absl::OkStatus();
 }
-absl::StatusOr<MixPresentationTags> MixPresentationTags::CreateFromBuffer(
-    ReadBitBuffer& rb) {
-  // `num_tags` in the structure is implicit based on the size of `tags`.
-  uint8_t num_tags;
-  RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(8, num_tags));
-  std::vector<Tag> tags;
-  tags.reserve(num_tags);
-  for (int i = 0; i < num_tags; ++i) {
-    std::string tag_name;
-    RETURN_IF_NOT_OK(rb.ReadString(tag_name));
-    std::string tag_value;
-    RETURN_IF_NOT_OK(rb.ReadString(tag_value));
-    tags.push_back({.tag_name = tag_name, .tag_value = tag_value});
-  }
 
-  // For permissive decoding, we choose not to validate the `content_language`
-  // tags. The spec has language about how duplicate tags may be decoded.
-  return MixPresentationTags{.tags = tags};
+absl::StatusOr<MixPresentationOptionalFields>
+MixPresentationOptionalFields::CreateFromBuffer(ReadBitBuffer& rb) {
+  DecodedUleb128 optional_fields_size;
+  RETURN_IF_NOT_OK(rb.ReadULeb128(optional_fields_size));
+  // When present, there must be at least two bytes for the preferred rendered
+  // and loudspeaker. Otherwise, default to the OBU upper limit.
+  RETURN_IF_NOT_OK(ValidateInRange(
+      optional_fields_size, {DecodedUleb128{2}, kEntireObuSizeMaxTwoMegabytes},
+      "optional_fields_size"));
+
+  uint8_t preferred_loudspeaker_renderer;
+  RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(8, preferred_loudspeaker_renderer));
+
+  uint8_t preferred_binaural_renderer;
+  RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(8, preferred_binaural_renderer));
+
+  const int num_remaining_bytes = optional_fields_size - 2;
+  std::vector<uint8_t> optional_fields_remaining_bytes(num_remaining_bytes);
+  for (int i = 0; i < num_remaining_bytes; ++i) {
+    RETURN_IF_NOT_OK(
+        rb.ReadUnsignedLiteral(8, optional_fields_remaining_bytes[i]));
+  }
+  return MixPresentationOptionalFields{
+      .optional_fields_size = optional_fields_size,
+      .preferred_loudspeaker_renderer =
+          static_cast<PreferredLoudspeakerRenderer>(
+              preferred_loudspeaker_renderer),
+      .preferred_binaural_renderer =
+          static_cast<PreferredBinauralRenderer>(preferred_binaural_renderer),
+      .optional_fields_remaining_bytes = optional_fields_remaining_bytes};
 }
 
-// Validates and writes a `LoudspeakersSsConventionLayout` and sets
-// `found_stereo_layout` to true if it is a stereo layout.
-absl::Status LoudspeakersSsConventionLayout::Write(bool& found_stereo_layout,
-                                                   WriteBitBuffer& wb) const {
-  if (sound_system == kSoundSystemA_0_2_0) {
-    found_stereo_layout = true;
-  }
+absl::Status MixPresentationOptionalFields::ValidateAndWrite(
+    WriteBitBuffer& wb) const {
+  RETURN_IF_NOT_OK(wb.WriteUleb128(optional_fields_size));
+  RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(
+      static_cast<uint8_t>(preferred_loudspeaker_renderer), 8));
+  RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(
+      static_cast<uint8_t>(preferred_binaural_renderer), 8));
+
+  RETURN_IF_NOT_OK(ValidateContainerSizeEqual(
+      "optional_fields_remaining_bytes", optional_fields_remaining_bytes,
+      static_cast<int>(optional_fields_size) - 2));
+  RETURN_IF_NOT_OK(
+      wb.WriteUint8Span(absl::MakeConstSpan(optional_fields_remaining_bytes)));
+
+  return absl::OkStatus();
+}
+
+// Validates and writes a `LoudspeakersSsConventionLayout`.
+absl::Status LoudspeakersSsConventionLayout::Write(WriteBitBuffer& wb) const {
   RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(sound_system, 4));
 
   return wb.WriteUnsignedLiteral(reserved, 2);
@@ -442,6 +506,7 @@ absl::Status MixPresentationObu::GetNumChannelsFromLayout(
               {kSoundSystem11_2_3_0, 6},
               {kSoundSystem12_0_1_0, 1},
               {kSoundSystem13_6_9_0, 16},
+              {kSoundSystem14_5_7_4, 17},
           });
 
       const auto sound_system = std::get<LoudspeakersSsConventionLayout>(
@@ -502,6 +567,14 @@ absl::Status MixPresentationObu::ValidateAndWritePayload(
     RETURN_IF_NOT_OK(mix_presentation_tags_->ValidateAndWrite(wb));
   }
 
+  if (header_.GetOptionalFieldsFlag()) {
+    RETURN_IF_NOT_OK(ValidateEqual(mix_presentation_tags_.has_value(), true,
+                                   "mix_presentation_tags_.has_value()"));
+    RETURN_IF_NOT_OK(ValidateEqual(optional_fields_.has_value(), true,
+                                   "optional_fields_.has_value()"));
+    RETURN_IF_NOT_OK(optional_fields_->ValidateAndWrite(wb));
+  }
+
   return absl::OkStatus();
 }
 
@@ -519,8 +592,12 @@ absl::Status MixPresentationObu::ReadAndValidatePayloadDerived(
   // Read the main portion of the OBU.
   RETURN_IF_NOT_OK(rb.ReadULeb128(mix_presentation_id_));
   RETURN_IF_NOT_OK(rb.ReadULeb128(count_label_));
+  // A static limit on count_label prevents OOMs from implausible values.
+  if (count_label_ > 256) {
+    return absl::InvalidArgumentError("count_label is implausibly large");
+  }
 
-  for (int i = 0; i < count_label_; ++i) {
+  for (DecodedUleb128 i = 0; i < count_label_; ++i) {
     std::string annotations_language;
     RETURN_IF_NOT_OK(rb.ReadString(annotations_language));
     annotations_language_.push_back(annotations_language);
@@ -529,7 +606,7 @@ absl::Status MixPresentationObu::ReadAndValidatePayloadDerived(
                                   annotations_language_.end(),
                                   "Annotation languages"));
 
-  for (int i = 0; i < count_label_; ++i) {
+  for (DecodedUleb128 i = 0; i < count_label_; ++i) {
     std::string localized_presentation_annotation;
     RETURN_IF_NOT_OK(rb.ReadString(localized_presentation_annotation));
     localized_presentation_annotations_.push_back(
@@ -538,9 +615,17 @@ absl::Status MixPresentationObu::ReadAndValidatePayloadDerived(
 
   DecodedUleb128 num_sub_mixes;
   RETURN_IF_NOT_OK(rb.ReadULeb128(num_sub_mixes));
+  // A static limit on num_sub_mixes prevents OOMs from implausible values.
+  // Although the IAMF spec does not state an explicit limit, all current
+  // profiles cap the number of audio elements at 28. Since each sub-mix
+  // must contain at least one audio element, 28 is the maximum possible.
+  if (num_sub_mixes > 28) {
+    return absl::InvalidArgumentError(
+        "num_sub_mixes is greater than the profile limit of 28");
+  }
 
   // Loop to read the `sub_mixes` array.
-  for (int i = 0; i < num_sub_mixes; ++i) {
+  for (DecodedUleb128 i = 0; i < num_sub_mixes; ++i) {
     MixPresentationSubMix sub_mix;
     RETURN_IF_NOT_OK(sub_mix.ReadAndValidate(count_label_, rb));
     sub_mixes_.push_back(sub_mix);
@@ -558,18 +643,35 @@ absl::Status MixPresentationObu::ReadAndValidatePayloadDerived(
   ABSL_DCHECK_EQ(bits_read % 8, 0)
       << "Parsed syntax between `Tell` calls should "
          "have always been a multiple of 8.";
+  const bool optional_fields_flag = header_.GetOptionalFieldsFlag();
   if (bits_read / 8 == payload_size) {
-    // Ok. In IAMF v1.0.0, this was the end of the OBU. But in IAMF v1.1.0,
-    // there is an optional `MixPresentationTags` field that follows the
-    // `sub_mixes`.
+    // Reaching the end of the OBU.
+    // In IAMF v2.0.0, if `optional_fields_flag` is true, then we do not have
+    // enough bits to parse the optional fields.
+    if (optional_fields_flag) {
+      return absl::InvalidArgumentError(
+          "`optional_fields_flag` is true but reaching the end of the OBU.");
+    }
+
+    // In IAMF v1.0.0, this is ok.
     return absl::OkStatus();
   }
-  // There is some remaining data. Try to parse a `MixPresentationTags`.
+  // In IAMF v1.1.0 and beyond, there may be some remaining data that follows
+  // the `sub_mixes`.
+  // Try to parse a `MixPresentationTags`.
   auto mix_presentation_tags = MixPresentationTags::CreateFromBuffer(rb);
   if (!mix_presentation_tags.ok()) {
     return mix_presentation_tags.status();
   }
   mix_presentation_tags_ = *std::move(mix_presentation_tags);
+
+  if (optional_fields_flag) {
+    auto optional_fields = MixPresentationOptionalFields::CreateFromBuffer(rb);
+    if (!optional_fields.ok()) {
+      return optional_fields.status();
+    }
+    optional_fields_ = *std::move(optional_fields);
+  }
 
   return absl::OkStatus();
 }
@@ -588,46 +690,37 @@ void MixPresentationObu::PrintObu() const {
   ABSL_LOG(INFO) << "  mix_presentation_id= " << mix_presentation_id_;
   ABSL_LOG(INFO) << "  count_label= " << count_label_;
   ABSL_LOG(INFO) << "  annotations_language:";
-  for (int i = 0; i < count_label_; ++i) {
+  for (DecodedUleb128 i = 0; i < count_label_; ++i) {
     ABSL_LOG(INFO) << "    annotations_languages[" << i << "]= \""
                    << annotations_language_[i] << "\"";
   }
   ABSL_LOG(INFO) << "  localized_presentation_annotations:";
-  for (int i = 0; i < count_label_; ++i) {
+  for (DecodedUleb128 i = 0; i < count_label_; ++i) {
     ABSL_LOG(INFO) << "    localized_presentation_annotations[" << i << "]= \""
                    << localized_presentation_annotations_[i] << "\"";
   }
   ABSL_LOG(INFO) << "  num_sub_mixes= " << sub_mixes_.size();
 
   // Submixes.
-  for (int i = 0; i < sub_mixes_.size(); ++i) {
+  for (size_t i = 0; i < sub_mixes_.size(); ++i) {
     const auto& sub_mix = sub_mixes_[i];
     ABSL_LOG(INFO) << "  // sub_mixes[" << i << "]:";
     ABSL_LOG(INFO) << "    num_audio_elements= "
                    << sub_mix.audio_elements.size();
     // Audio elements.
-    for (int j = 0; j < sub_mix.audio_elements.size(); ++j) {
+    for (size_t j = 0; j < sub_mix.audio_elements.size(); ++j) {
       const auto& audio_element = sub_mix.audio_elements[j];
       ABSL_LOG(INFO) << "    // audio_elements[" << j << "]:";
       ABSL_LOG(INFO) << "      audio_element_id= "
                      << audio_element.audio_element_id;
       ABSL_LOG(INFO) << "      localized_element_annotations:";
-      for (int k = 0; k < count_label_; ++k) {
+      for (DecodedUleb128 k = 0; k < count_label_; ++k) {
         ABSL_LOG(INFO) << "        localized_element_annotations[" << k
                        << "]= \""
                        << audio_element.localized_element_annotations[k]
                        << "\"";
       }
-      ABSL_LOG(INFO) << "        rendering_config:";
-      ABSL_LOG(INFO) << "          headphones_rendering_mode= "
-                     << absl::StrCat(audio_element.rendering_config
-                                         .headphones_rendering_mode);
-      ABSL_LOG(INFO) << "          reserved= "
-                     << absl::StrCat(audio_element.rendering_config.reserved);
-      ABSL_LOG(INFO) << "          rendering_config_extension_size= "
-                     << audio_element.rendering_config
-                            .rendering_config_extension_bytes.size();
-      ABSL_LOG(INFO) << "          rendering_config_extension_bytes omitted.";
+      audio_element.rendering_config.Print();
       ABSL_LOG(INFO) << "        element_mix_gain:";
       audio_element.element_mix_gain.Print();
     }
@@ -638,7 +731,7 @@ void MixPresentationObu::PrintObu() const {
     ABSL_LOG(INFO) << "    num_layouts= " << sub_mix.layouts.size();
 
     // Layouts.
-    for (int j = 0; j < sub_mix.layouts.size(); j++) {
+    for (size_t j = 0; j < sub_mix.layouts.size(); j++) {
       const auto& layout = sub_mix.layouts[j];
       ABSL_LOG(INFO) << "    // layouts[" << j << "]:";
       ABSL_LOG(INFO) << "      loudness_layout:";
@@ -678,13 +771,13 @@ void MixPresentationObu::PrintObu() const {
         ABSL_LOG(INFO) << "          num_anchored_loudness= "
                        << absl::StrCat(
                               anchored_loudness.anchor_elements.size());
-        for (int i = 0; i < anchored_loudness.anchor_elements.size(); i++) {
-          ABSL_LOG(INFO) << "          anchor_element[" << i << "]= "
-                         << absl::StrCat(anchored_loudness.anchor_elements[i]
+        for (size_t l = 0; l < anchored_loudness.anchor_elements.size(); l++) {
+          ABSL_LOG(INFO) << "          anchor_element[" << l << "]= "
+                         << absl::StrCat(anchored_loudness.anchor_elements[l]
                                              .anchor_element);
           ABSL_LOG(INFO)
-              << "          anchored_loudness[" << i << "]= "
-              << anchored_loudness.anchor_elements[i].anchored_loudness;
+              << "          anchored_loudness[" << l << "]= "
+              << anchored_loudness.anchor_elements[l].anchored_loudness;
         }
       }
 
@@ -693,16 +786,16 @@ void MixPresentationObu::PrintObu() const {
         ABSL_LOG(INFO) << "        layout_extension: ";
         ABSL_LOG(INFO) << "          info_type_size= "
                        << layout_extension.info_type_bytes.size();
-        for (int i = 0; i < layout_extension.info_type_bytes.size(); ++i) {
-          ABSL_LOG(INFO) << "          info_type_bytes[" << i
-                         << "]= " << layout_extension.info_type_bytes[i];
+        for (size_t l = 0; l < layout_extension.info_type_bytes.size(); ++l) {
+          ABSL_LOG(INFO) << "          info_type_bytes[" << l << "]= "
+                         << absl::StrCat(layout_extension.info_type_bytes[l]);
         }
       }
     }
   }
   if (mix_presentation_tags_.has_value()) {
     ABSL_LOG(INFO) << "  mix_presentation_tags:";
-    for (int i = 0; i < mix_presentation_tags_->tags.size(); ++i) {
+    for (size_t i = 0; i < mix_presentation_tags_->tags.size(); ++i) {
       const auto& tag = mix_presentation_tags_->tags[i];
       ABSL_LOG(INFO) << "    tags[" << i << "]:";
       ABSL_LOG(INFO) << "      tag_name= \"" << tag.tag_name << "\"";
@@ -710,6 +803,26 @@ void MixPresentationObu::PrintObu() const {
     }
   } else {
     ABSL_LOG(INFO) << "  No mix_presentation_tags detected.";
+  }
+
+  if (optional_fields_.has_value()) {
+    ABSL_LOG(INFO) << "  optional_fields:";
+    ABSL_LOG(INFO) << "    optional_fields_size= "
+                   << optional_fields_->optional_fields_size;
+    ABSL_LOG(INFO) << "    preferred_loudspeaker_renderer= "
+                   << absl::StrCat(
+                          optional_fields_->preferred_loudspeaker_renderer);
+    ABSL_LOG(INFO) << "    preferred_binaural_renderer="
+                   << absl::StrCat(
+                          optional_fields_->preferred_binaural_renderer);
+    for (size_t i = 0;
+         i < optional_fields_->optional_fields_remaining_bytes.size(); i++) {
+      ABSL_LOG(INFO)
+          << "    optional_fields_remaining_bytes[" << i << "]= "
+          << absl::StrCat(optional_fields_->optional_fields_remaining_bytes[i]);
+    }
+  } else {
+    ABSL_LOG(INFO) << "  No optional fields detected.";
   }
 }
 

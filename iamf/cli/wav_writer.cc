@@ -44,7 +44,6 @@ using ::absl::MakeConstSpan;
 
 // Some audio to tactile functions return 0 on success and 1 on failure.
 constexpr int kAudioToTactileResultFailure = 0;
-constexpr int kAudioToTactileResultSuccess = 1;
 
 // This class is implemented to consume all samples without producing output
 // samples.
@@ -193,8 +192,8 @@ absl::Status WavWriter::PushFrameDerived(
   }
 
   size_t write_position = 0;
-  for (int t = 0; t < num_ticks; t++) {
-    for (int c = 0; c < num_channels; c++) {
+  for (size_t t = 0; t < num_ticks; t++) {
+    for (size_t c = 0; c < num_channels; c++) {
       int32_t sample_int32;
       RETURN_IF_NOT_OK(NormalizedFloatingPointToInt32(
           channel_time_samples[c][t], sample_int32));

@@ -28,6 +28,7 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
 
 using iamf_tools_cli_proto::MixGainParameterData;
 using iamf_tools_cli_proto::ParameterBlockObuMetadata;
@@ -115,35 +116,6 @@ absl::Status CreateMinimalParameterBlockObuMetadata(
   full_parameter_block.set_start_timestamp(0);
 
   return absl::OkStatus();
-}
-
-TEST(PartitionParameterBlock, IgnoredDeprecatedNumSubblocks) {
-  ParameterBlockObuMetadata full_parameter_block;
-  const std::vector<uint32_t> kSubblockDurations = {50, 100, 1000};
-  // Slicing the hard-coded durations from [0, 150), should result in 2
-  // subblocks.
-  constexpr InternalTimestamp kStartTimestamp = 0;
-  constexpr InternalTimestamp kEndTimestamp = 150;
-  constexpr size_t kExpectedNumPartitionedNumSubblocks = 2;
-  EXPECT_THAT(CreateMinimalParameterBlockObuMetadata(
-                  kSubblockDurations,
-                  std::vector<MixGainParameterData>(
-                      3, CreateStepMixGainParameterData(0)),
-                  full_parameter_block),
-              IsOk());
-  // Corrupt the deprecated `num_subblocks` field.
-  constexpr auto kInconsistentNumSubblocks = 9999;
-  full_parameter_block.set_num_subblocks(kInconsistentNumSubblocks);
-
-  ParameterBlockObuMetadata partitioned_parameter_block;
-  EXPECT_THAT(ParameterBlockPartitioner::PartitionParameterBlock(
-                  full_parameter_block, kStartTimestamp, kEndTimestamp,
-                  partitioned_parameter_block),
-              IsOk());
-
-  // Regardless, the slice has the correct number of subblocks.
-  EXPECT_EQ(partitioned_parameter_block.subblocks_size(),
-            kExpectedNumPartitionedNumSubblocks);
 }
 
 // TODO(b/277731089): Test `PartitionParameterBlock()` and
@@ -358,10 +330,10 @@ TEST(PartitionParameterBlock, InvalidForUnknownOrMissingParameterData) {
       &full_parameter_block);
 
   ParameterBlockObuMetadata unused_parameter_block;
-  EXPECT_FALSE(ParameterBlockPartitioner::PartitionParameterBlock(
-                   full_parameter_block, /*partitioned_start_time=*/0,
-                   /*partitioned_end_time=*/4000, unused_parameter_block)
-                   .ok());
+  EXPECT_THAT(ParameterBlockPartitioner::PartitionParameterBlock(
+                  full_parameter_block, /*partitioned_start_time=*/0,
+                  /*partitioned_end_time=*/4000, unused_parameter_block),
+              Not(IsOk()));
 }
 
 void ExpectHasOneSubblockWithDMixPMode(
@@ -430,16 +402,16 @@ TEST(PartitionParameterBlock, InvalidWhenSubblockBoundaryIsCrossedForDemixing) {
       &full_parameter_block);
 
   ParameterBlockObuMetadata unused_partitioned_parameter_block;
-  EXPECT_FALSE(ParameterBlockPartitioner::PartitionParameterBlock(
-                   full_parameter_block, /*partitioned_start_time=*/3950,
-                   /*partitioned_end_time=*/4500,
-                   unused_partitioned_parameter_block)
-                   .ok());
-  EXPECT_FALSE(ParameterBlockPartitioner::PartitionParameterBlock(
-                   full_parameter_block, /*partitioned_start_time=*/3999,
-                   /*partitioned_end_time=*/4001,
-                   unused_partitioned_parameter_block)
-                   .ok());
+  EXPECT_THAT(
+      ParameterBlockPartitioner::PartitionParameterBlock(
+          full_parameter_block, /*partitioned_start_time=*/3950,
+          /*partitioned_end_time=*/4500, unused_partitioned_parameter_block),
+      Not(IsOk()));
+  EXPECT_THAT(
+      ParameterBlockPartitioner::PartitionParameterBlock(
+          full_parameter_block, /*partitioned_start_time=*/3999,
+          /*partitioned_end_time=*/4001, unused_partitioned_parameter_block),
+      Not(IsOk()));
 }
 
 TEST(PartitionParameterBlock,
@@ -518,10 +490,10 @@ TEST(PartitionParameterBlock,
       &full_parameter_block);
 
   ParameterBlockObuMetadata partitioned_parameter_block;
-  EXPECT_FALSE(ParameterBlockPartitioner::PartitionParameterBlock(
-                   full_parameter_block, /*partitioned_start_time=*/3999,
-                   /*partitioned_end_time=*/4001, partitioned_parameter_block)
-                   .ok());
+  EXPECT_THAT(ParameterBlockPartitioner::PartitionParameterBlock(
+                  full_parameter_block, /*partitioned_start_time=*/3999,
+                  /*partitioned_end_time=*/4001, partitioned_parameter_block),
+              Not(IsOk()));
 }
 
 struct FindConstantSubblockDurationTestCase {

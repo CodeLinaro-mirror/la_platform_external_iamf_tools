@@ -11,24 +11,28 @@
  */
 #include "iamf/obu/mix_presentation.h"
 
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/common/leb_generator.h"
+#include "iamf/common/q_format_or_floating_point.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/utils/tests/test_utils.h"
 #include "iamf/common/write_bit_buffer.h"
+#include "iamf/obu/element_gain_offset_config.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/rendering_config.h"
 #include "iamf/obu/tests/obu_test_base.h"
 #include "iamf/obu/types.h"
 
@@ -36,11 +40,16 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
+
+using ::absl::MakeConstSpan;
 
 // Bit shifts for the `layout_type` and `sound_system` fields which are stored
 // in the same byte.
 constexpr int kLayoutTypeBitShift = 6;
 constexpr int kSoundSystemBitShift = 2;
+constexpr int kHeadphonesRenderingModeBitShift = 6;
+constexpr int kElementGainOffsetFlagBitShift = 5;
 
 class MixPresentationObuTest : public ObuTestBase, public testing::Test {
  public:
@@ -65,11 +74,14 @@ class MixPresentationObuTest : public ObuTestBase, public testing::Test {
                 // Start Submix 1
                 1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
                 // Start RenderingConfig.
-                RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+                RenderingConfig::kHeadphonesRenderingModeStereo
+                    << kHeadphonesRenderingModeBitShift,
+                /*rendering_config_extension_size=*/0,
                 // End RenderingConfig.
                 12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
                 // Start Layout 1 (of Submix 1).
-                (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+                (Layout::kLayoutTypeLoudspeakersSsConvention
+                 << kHeadphonesRenderingModeBitShift) |
                     LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
                 LoudnessInfo::kTruePeak, 0, 18, 0, 19, 0, 20
                 // End Mix OBU.
@@ -86,6 +98,7 @@ class MixPresentationObuTest : public ObuTestBase, public testing::Test {
                       {.headphones_rendering_mode =
                            RenderingConfig::kHeadphonesRenderingModeStereo,
                        .reserved = 0,
+                       .rendering_config_param_definitions = {},
                        .rendering_config_extension_bytes = {}},
               }},
               .layouts = {{.loudness_layout =
@@ -109,7 +122,8 @@ class MixPresentationObuTest : public ObuTestBase, public testing::Test {
     element_mix_gain.parameter_rate_ = 13;
     element_mix_gain.param_definition_mode_ = true;
     element_mix_gain.reserved_ = 0;
-    element_mix_gain.default_mix_gain_ = 14;
+    element_mix_gain.default_mix_gain_ =
+        QFormatOrFloatingPoint::MakeFromQ7_8(14);
     sub_mixes_[0].audio_elements[0].element_mix_gain = element_mix_gain;
 
     MixGainParamDefinition output_mix_gain;
@@ -117,7 +131,8 @@ class MixPresentationObuTest : public ObuTestBase, public testing::Test {
     output_mix_gain.parameter_rate_ = 16;
     output_mix_gain.param_definition_mode_ = true;
     output_mix_gain.reserved_ = 0;
-    output_mix_gain.default_mix_gain_ = 17;
+    output_mix_gain.default_mix_gain_ =
+        QFormatOrFloatingPoint::MakeFromQ7_8(17);
     sub_mixes_[0].output_mix_gain = output_mix_gain;
   }
 
@@ -220,18 +235,7 @@ TEST_F(MixPresentationObuTest, RedundantCopy) {
   InitAndTestWrite();
 }
 
-TEST_F(MixPresentationObuTest,
-       ValidateAndWriteFailsWithIllegalTrimmingStatusFlag) {
-  header_.obu_trimming_status_flag = true;
-
-  InitExpectOk();
-  WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
-}
-
 TEST_F(MixPresentationObuTest, ExtensionHeader) {
-  header_.obu_extension_flag = true;
-  header_.extension_header_size = 5;
   header_.extension_header_bytes = {'e', 'x', 't', 'r', 'a'};
 
   expected_header_ = {kObuIaMixPresentation << 3 | kObuExtensionFlagBitMask,
@@ -251,7 +255,7 @@ TEST_F(MixPresentationObuTest, ValidateAndWriteFailsWithInvalidNumSubMixes) {
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest,
@@ -262,7 +266,7 @@ TEST_F(MixPresentationObuTest,
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
 
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(
@@ -274,7 +278,7 @@ TEST_F(
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
 
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(
@@ -286,7 +290,7 @@ TEST_F(
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
 
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest,
@@ -304,7 +308,7 @@ TEST_F(MixPresentationObuTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest,
@@ -317,7 +321,7 @@ TEST_F(MixPresentationObuTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest, TwoAnchorElements) {
@@ -335,11 +339,14 @@ TEST_F(MixPresentationObuTest, TwoAnchorElements) {
       // Start Submix 1.
       1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
       // End RenderingConfig.
       12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
       LoudnessInfo::kAnchoredLoudness, 0, 18, 0, 19,
       // Start anchored loudness.
@@ -369,11 +376,14 @@ TEST_F(MixPresentationObuTest, AnchoredAndTruePeak) {
       // Start Submix 1
       1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
       // End RenderingConfig
       12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
       LoudnessInfo::kAnchoredLoudness | LoudnessInfo::kTruePeak, 0, 18, 0, 19,
       // Start true peak.
@@ -401,11 +411,11 @@ TEST_F(MixPresentationObuTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
-TEST_F(MixPresentationObuTest, ExtensionLayoutZero) {
-  sub_mixes_[0].layouts[0].loudness.info_type = 0x04;
+TEST_F(MixPresentationObuTest, LiveLoudnessInfo) {
+  sub_mixes_[0].layouts[0].loudness.info_type = LoudnessInfo::kLive;
   sub_mixes_[0].layouts[0].loudness.layout_extension = {.info_type_bytes{}};
 
   expected_header_ = {kObuIaMixPresentation << 3, 46};
@@ -415,13 +425,45 @@ TEST_F(MixPresentationObuTest, ExtensionLayoutZero) {
       // Start Submix 1
       1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
+      // End RenderingConfig
+      12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
+      // Start Layout 1 (of Submix 1).
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
+          LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
+      LoudnessInfo::kLive, 0, 18,  // integrated_loudness == 18 (16 bits).
+      0, 19,                       // digital_peak == 18 (16 bits).
+      0                            // info_type_size == 0.
+                                   // End Mix OBU.
+  };
+
+  InitAndTestWrite();
+}
+
+TEST_F(MixPresentationObuTest, ExtensionLayoutZero) {
+  sub_mixes_[0].layouts[0].loudness.info_type = 0x80;
+  sub_mixes_[0].layouts[0].loudness.layout_extension = {.info_type_bytes{}};
+
+  expected_header_ = {kObuIaMixPresentation << 3, 46};
+  expected_payload_ = {
+      // Start Mix OBU.
+      10, 1, 'e', 'n', '-', 'u', 's', '\0', 'M', 'i', 'x', ' ', '1', '\0', 1,
+      // Start Submix 1
+      1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
+      // Start RenderingConfig.
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
       // End RenderingConfig.
       12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
-      0x04, 0, 18, 0, 19, 0
+      0x80, 0, 18, 0, 19, 0
       // End Mix OBU.
   };
 
@@ -430,13 +472,14 @@ TEST_F(MixPresentationObuTest, ExtensionLayoutZero) {
 
 TEST_F(MixPresentationObuTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
   // Initialize a test has several `DecodedUleb128` explicitly in the bitstream.
-  sub_mixes_[0].layouts[0].loudness.info_type = 0x04;
+  sub_mixes_[0].layouts[0].loudness.info_type = 0x80;
   sub_mixes_[0].layouts[0].loudness.layout_extension = {.info_type_bytes{}};
 
   sub_mixes_[0].audio_elements[0].rendering_config = {
       .headphones_rendering_mode =
           RenderingConfig::kHeadphonesRenderingModeStereo,
       .reserved = 0,
+      .rendering_config_param_definitions = {},
       .rendering_config_extension_bytes = {'e', 'x'}};
 
   leb_generator_ =
@@ -444,7 +487,7 @@ TEST_F(MixPresentationObuTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
 
   expected_header_ = {kObuIaMixPresentation << 3,
                       // `obu_size` is affected by the `LebGenerator`.
-                      0x80 | 60, 0x00};
+                      0x80 | 62, 0x00};
   expected_payload_ = {
       // Start Mix OBU.
       // `mix_presentation_id` is affected by the `LebGenerator`.
@@ -461,9 +504,12 @@ TEST_F(MixPresentationObuTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
       // `audio_element_id` is affected by the `LebGenerator`.
       0x80 | 11, 0x00, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
       // `rendering_config_extension_size` is affected by the `LebGenerator`.
-      0x80 | 2, 0x00, 'e', 'x',
+      0x80 | 4, 0x00,
+      // `num_parameters` is affected by the `LebGenerator`.
+      0x80 | 0, 0x00, 'e', 'x',
       // End RenderingConfig.
       // `element_mix_gain.parameter_id` is affected by the `LebGenerator`.
       0x80 | 12, 0x00,
@@ -476,9 +522,10 @@ TEST_F(MixPresentationObuTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
       // `num_layouts` is affected by the `LebGenerator`.
       0x80 | 1, 0x00,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
-      0x04, 0, 18, 0, 19,
+      0x80, 0, 18, 0, 19,
       // `info_type_size` is affected by the `LebGenerator`.
       0x80 | 0, 0x00
       // End Mix OBU.
@@ -488,7 +535,7 @@ TEST_F(MixPresentationObuTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
 }
 
 TEST_F(MixPresentationObuTest, ExtensionLayoutNonZero) {
-  sub_mixes_[0].layouts[0].loudness.info_type = 0x04;
+  sub_mixes_[0].layouts[0].loudness.info_type = 0x80;
   sub_mixes_[0].layouts[0].loudness.layout_extension = {
       .info_type_bytes{'e', 'x', 't', 'r', 'a'}};
 
@@ -499,13 +546,16 @@ TEST_F(MixPresentationObuTest, ExtensionLayoutNonZero) {
       // Start Submix 1
       1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
       // End RenderingConfig.
       12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
-      0x04, 0, 18, 0, 19, 5, 'e', 'x', 't', 'r', 'a'
+      0x80, 0, 18, 0, 19, 5, 'e', 'x', 't', 'r', 'a'
       // End Mix OBU.
   };
 
@@ -520,7 +570,7 @@ TEST_F(MixPresentationObuTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest, MultipleLabels) {
@@ -539,11 +589,14 @@ TEST_F(MixPresentationObuTest, MultipleLabels) {
       1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0', 'G', 'B', ' ', 'S',
       'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      0,
       // End RenderingConfig
       12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
       LoudnessInfo::kTruePeak, 0, 18, 0, 19, 0, 20
       // End Mix OBU.
@@ -554,9 +607,9 @@ TEST_F(MixPresentationObuTest, MultipleLabels) {
 
 TEST_F(MixPresentationObuTest,
        ValidateAndWriteSucceedsWhenAnnotationsLanguagesAreUnique) {
-  const std::vector<std::string> kAnnotationsLanaguesWithDifferentRegions = {
+  const std::vector<std::string> kAnnotationsLanguagesWithDifferentRegions = {
       {"en-us"}, {"en-gb"}};
-  annotations_language_ = kAnnotationsLanaguesWithDifferentRegions;
+  annotations_language_ = kAnnotationsLanguagesWithDifferentRegions;
 
   count_label_ = 2;
   localized_presentation_annotations_ = {"0", "1"};
@@ -580,86 +633,7 @@ TEST_F(MixPresentationObuTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
-}
-
-TEST_F(MixPresentationObuTest, BinauralRenderingConfig) {
-  sub_mixes_[0].audio_elements[0].rendering_config = {
-      .headphones_rendering_mode =
-          RenderingConfig::kHeadphonesRenderingModeStereo,
-      .reserved = 0,
-      .rendering_config_extension_bytes = {}};
-
-  expected_header_ = {kObuIaMixPresentation << 3, 47};
-  expected_payload_ = {
-      // Start Mix OBU.
-      10, 1, 'e', 'n', '-', 'u', 's', '\0', 'M', 'i', 'x', ' ', '1', '\0', 1,
-      // Start Submix 1.
-      1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
-      // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
-      // End RenderingConfig.
-      12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
-      // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
-          LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
-      LoudnessInfo::kTruePeak, 0, 18, 0, 19, 0, 20
-      // End Mix OBU.
-  };
-
-  InitAndTestWrite();
-}
-
-TEST_F(
-    MixPresentationObuTest,
-    ValidateAndWriteFailsWithOverflowBinauralRenderingConfigReservedOverSixBits) {
-  sub_mixes_[0].audio_elements[0].rendering_config = {
-      .headphones_rendering_mode =
-          RenderingConfig::kHeadphonesRenderingModeStereo,
-      .reserved = (1 << 6),
-      .rendering_config_extension_bytes = {}};
-
-  InitExpectOk();
-  WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
-}
-
-TEST_F(MixPresentationObuTest,
-       ValidateAndWriteFailsWithOverflowSsLayoutReservedOverTwoBits) {
-  std::get<LoudspeakersSsConventionLayout>(
-      sub_mixes_[0].layouts[0].loudness_layout.specific_layout)
-      .reserved = (1 << 2);
-
-  InitExpectOk();
-  WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
-}
-
-TEST_F(MixPresentationObuTest, RenderingConfigExtension) {
-  sub_mixes_[0].audio_elements[0].rendering_config = {
-      .headphones_rendering_mode =
-          RenderingConfig::kHeadphonesRenderingModeStereo,
-      .reserved = 0,
-      .rendering_config_extension_bytes = {'e', 'x'}};
-
-  expected_header_ = {kObuIaMixPresentation << 3, 49};
-  expected_payload_ = {
-      // Start Mix OBU.
-      10, 1, 'e', 'n', '-', 'u', 's', '\0', 'M', 'i', 'x', ' ', '1', '\0', 1,
-      // Start Submix 1
-      1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
-      // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 2, 'e', 'x',
-      // End RenderingConfig.
-      12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
-      // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
-          LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
-      LoudnessInfo::kTruePeak, 0, 18, 0, 19, 0, 20
-      // End Mix OBU.
-  };
-
-  InitAndTestWrite();
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest, MultipleSubmixesAndLayouts) {
@@ -667,11 +641,11 @@ TEST_F(MixPresentationObuTest, MultipleSubmixesAndLayouts) {
       {.audio_elements = {{
            .audio_element_id = 21,
            .localized_element_annotations = {"Submix 2"},
-           .rendering_config =
-               {.headphones_rendering_mode =
-                    RenderingConfig::kHeadphonesRenderingModeBinaural,
-                .reserved = 0,
-                .rendering_config_extension_bytes = {}},
+           .rendering_config = {.headphones_rendering_mode = RenderingConfig::
+                                    kHeadphonesRenderingModeBinauralWorldLocked,
+                                .reserved = 0,
+                                .rendering_config_param_definitions = {},
+                                .rendering_config_extension_bytes = {}},
        }},
        .layouts = {
            {.loudness_layout = {.layout_type = Layout::kLayoutTypeReserved0,
@@ -709,7 +683,7 @@ TEST_F(MixPresentationObuTest, MultipleSubmixesAndLayouts) {
   element_mix_gain.parameter_rate_ = 23;
   element_mix_gain.param_definition_mode_ = true;
   element_mix_gain.reserved_ = 0;
-  element_mix_gain.default_mix_gain_ = 24;
+  element_mix_gain.default_mix_gain_ = QFormatOrFloatingPoint::MakeFromQ7_8(24);
   sub_mixes_.back().audio_elements[0].element_mix_gain = element_mix_gain;
 
   MixGainParamDefinition output_mix_gain;
@@ -717,7 +691,7 @@ TEST_F(MixPresentationObuTest, MultipleSubmixesAndLayouts) {
   output_mix_gain.parameter_rate_ = 26;
   output_mix_gain.param_definition_mode_ = true;
   output_mix_gain.reserved_ = 0;
-  output_mix_gain.default_mix_gain_ = 27;
+  output_mix_gain.default_mix_gain_ = QFormatOrFloatingPoint::MakeFromQ7_8(27);
   sub_mixes_.back().output_mix_gain = output_mix_gain;
 
   dynamic_sub_mix_args_.push_back(
@@ -730,29 +704,35 @@ TEST_F(MixPresentationObuTest, MultipleSubmixesAndLayouts) {
       // Start Submix 1.
       1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
       // End RenderingConfig.
       12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
       LoudnessInfo::kTruePeak, 0, 18, 0, 19, 0, 20,
       // Start Submix 2.
       1, 21, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '2', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeBinaural << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeBinauralWorldLocked
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
       // End RenderingConfig.
       22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27, 3,
       // Start Layout1 (Submix 2).
-      Layout::kLayoutTypeReserved0 << 6, LoudnessInfo::kTruePeak, 0, 28, 0, 29,
-      0, 30,
+      Layout::kLayoutTypeReserved0 << kHeadphonesRenderingModeBitShift,
+      LoudnessInfo::kTruePeak, 0, 28, 0, 29, 0, 30,
       // Start Layout2 (Submix 2).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
       0, 0, 31, 0, 32,
       // Start Layout3 (Submix 2).
-      (Layout::kLayoutTypeBinaural << 6), LoudnessInfo::kTruePeak, 0, 34, 0, 35,
-      0, 36
+      (Layout::kLayoutTypeBinaural << kHeadphonesRenderingModeBitShift),
+      LoudnessInfo::kTruePeak, 0, 34, 0, 35, 0, 36
       // End Mix OBU.
   };
 
@@ -766,7 +746,7 @@ TEST_F(MixPresentationObuTest, ValidateAndWriteFailsWithInvalidMissingStero) {
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest, WritesMixPresentionTags) {
@@ -777,11 +757,14 @@ TEST_F(MixPresentationObuTest, WritesMixPresentionTags) {
       // Start Submix 1
       1, 11, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
       // End RenderingConfig.
       12, 13, 0x80, 0, 14, 15, 16, 0x80, 0, 17, 1,
       // Start Layout 1 (of Submix 1).
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
       LoudnessInfo::kTruePeak, 0, 18, 0, 19, 0, 20,
       // Start Mix Presentation Tags.
@@ -801,6 +784,145 @@ TEST_F(MixPresentationObuTest, WritesMixPresentionTags) {
   EXPECT_THAT(obu_->ValidateAndWriteObu(wb), IsOk());
 
   ValidateObuWriteResults(wb, expected_header_, expected_payload_);
+}
+
+TEST_F(MixPresentationObuTest, WritesOptionalFields) {
+  const int kOptionalFieldsFlagBitMask = kObuTrimmingStatusFlagBitMask;
+  expected_header_ = {kObuIaMixPresentation << 3 | kOptionalFieldsFlagBitMask,
+                      // `obu_size`.
+                      53};
+
+  const uint8_t kOptionalFieldsFourBytes = 4;
+  expected_payload_ = {
+      // Start Mix OBU.
+      10,
+      1,
+      'e',
+      'n',
+      '-',
+      'u',
+      's',
+      '\0',
+      'M',
+      'i',
+      'x',
+      ' ',
+      '1',
+      '\0',
+      1,
+      // Start Submix 1
+      1,
+      11,
+      'S',
+      'u',
+      'b',
+      'm',
+      'i',
+      'x',
+      ' ',
+      '1',
+      '\0',
+      // Start RenderingConfig.
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
+      // End RenderingConfig.
+      12,
+      13,
+      0x80,
+      0,
+      14,
+      15,
+      16,
+      0x80,
+      0,
+      17,
+      1,
+      // Start Layout 1 (of Submix 1).
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
+          LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
+      LoudnessInfo::kTruePeak,
+      0,
+      18,
+      0,
+      19,
+      0,
+      20,
+      // Start Mix Presentation Tags.
+      // `num_tags`.
+      0,
+      // End Mix Presentation Tags.
+      // `optional_fields_size`.
+      kOptionalFieldsFourBytes,
+      // `preferred_loudspeaker_renderer`.
+      0,
+      // `preferred_binaural_renderer`.
+      0,
+      // `optional_fields_remaining_bytes`.
+      21,
+      22,
+      // End Mix OBU.
+  };
+
+  // Here `type_specific_flag` is interpreted as `optional_fields_flag`.
+  header_.type_specific_flag = true;
+
+  InitExpectOk();
+  EXPECT_TRUE(obu_->header_.GetOptionalFieldsFlag());
+
+  obu_->mix_presentation_tags_ = MixPresentationTags{.tags = {}};
+  obu_->optional_fields_ = MixPresentationOptionalFields{
+      .optional_fields_size = kOptionalFieldsFourBytes,
+      .preferred_loudspeaker_renderer = PreferredLoudspeakerRenderer::kNone,
+      .preferred_binaural_renderer = PreferredBinauralRenderer::kNone,
+      .optional_fields_remaining_bytes = std::vector<uint8_t>({21, 22}),
+  };
+
+  WriteBitBuffer wb(1024);
+  EXPECT_THAT(obu_->ValidateAndWriteObu(wb), IsOk());
+
+  ValidateObuWriteResults(wb, expected_header_, expected_payload_);
+}
+
+TEST_F(MixPresentationObuTest,
+       ValidateAndWriteFailsWithMissingExpectedMixPresentationTags) {
+  // Here `type_specific_flag` is interpreted as `optional_fields_flag`.
+  header_.type_specific_flag = true;
+
+  InitExpectOk();
+  EXPECT_TRUE(obu_->header_.GetOptionalFieldsFlag());
+
+  // Missing the tags.
+  obu_->mix_presentation_tags_ = std::nullopt;
+
+  const uint8_t kOptionalFieldsFourBytes = 4;
+  obu_->optional_fields_ = MixPresentationOptionalFields{
+      .optional_fields_size = kOptionalFieldsFourBytes,
+      .preferred_loudspeaker_renderer = PreferredLoudspeakerRenderer::kNone,
+      .preferred_binaural_renderer = PreferredBinauralRenderer::kNone,
+      .optional_fields_remaining_bytes = std::vector<uint8_t>({21, 22}),
+  };
+
+  WriteBitBuffer wb(1024);
+  EXPECT_THAT(obu_->ValidateAndWriteObu(wb), Not(IsOk()));
+}
+
+TEST_F(MixPresentationObuTest,
+       ValidateAndWriteFailsWithMissingExpectedOptionalFields) {
+  // Here `type_specific_flag` is interpreted as `optional_fields_flag`.
+  header_.type_specific_flag = true;
+
+  InitExpectOk();
+  EXPECT_TRUE(obu_->header_.GetOptionalFieldsFlag());
+
+  obu_->mix_presentation_tags_ = MixPresentationTags{.tags = {}};
+
+  // Missing the optional fields.
+  obu_->optional_fields_ = std::nullopt;
+
+  WriteBitBuffer wb(1024);
+  EXPECT_THAT(obu_->ValidateAndWriteObu(wb), Not(IsOk()));
 }
 
 class GetNumChannelsFromLayoutTest : public testing::Test {
@@ -877,6 +999,18 @@ TEST_F(GetNumChannelsFromLayoutTest, SoundSystem9_1_6) {
   EXPECT_EQ(num_channels, kExpected9_1_6Channels);
 }
 
+TEST_F(GetNumChannelsFromLayoutTest, SoundSystem14_5_7_4) {
+  std::get<LoudspeakersSsConventionLayout>(layout_.specific_layout)
+      .sound_system = LoudspeakersSsConventionLayout::kSoundSystem14_5_7_4;
+  const int32_t kExpected14_5_7_4Channels = 17;
+
+  int32_t num_channels;
+  EXPECT_THAT(
+      MixPresentationObu::GetNumChannelsFromLayout(layout_, num_channels),
+      IsOk());
+  EXPECT_EQ(num_channels, kExpected14_5_7_4Channels);
+}
+
 TEST_F(GetNumChannelsFromLayoutTest, LayoutTypeBinaural) {
   layout_ = {
       .layout_type = Layout::kLayoutTypeBinaural,
@@ -896,19 +1030,19 @@ TEST_F(GetNumChannelsFromLayoutTest, UnsupportedReservedLayoutType) {
       .specific_layout = LoudspeakersReservedOrBinauralLayout{.reserved = 0}};
 
   int32_t unused_num_channels;
-  EXPECT_FALSE(
-      MixPresentationObu::GetNumChannelsFromLayout(layout_, unused_num_channels)
-          .ok());
+  EXPECT_THAT(MixPresentationObu::GetNumChannelsFromLayout(layout_,
+                                                           unused_num_channels),
+              Not(IsOk()));
 }
 
 TEST_F(GetNumChannelsFromLayoutTest, UnsupportedReservedSoundSystem) {
   std::get<LoudspeakersSsConventionLayout>(layout_.specific_layout)
-      .sound_system = LoudspeakersSsConventionLayout::kSoundSystemBeginReserved;
+      .sound_system = LoudspeakersSsConventionLayout::kSoundSystemEndReserved;
 
   int32_t unused_num_channels;
-  EXPECT_FALSE(
-      MixPresentationObu::GetNumChannelsFromLayout(layout_, unused_num_channels)
-          .ok());
+  EXPECT_THAT(MixPresentationObu::GetNumChannelsFromLayout(layout_,
+                                                           unused_num_channels),
+              Not(IsOk()));
 }
 
 TEST_F(MixPresentationObuTest, ValidateAndWriteFailsWithErrorBeyondLayoutType) {
@@ -923,7 +1057,7 @@ TEST_F(MixPresentationObuTest, ValidateAndWriteFailsWithErrorBeyondLayoutType) {
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(GetNumChannelsFromLayoutTest, ErrorBeyondReservedSoundSystem) {
@@ -935,9 +1069,9 @@ TEST_F(GetNumChannelsFromLayoutTest, ErrorBeyondReservedSoundSystem) {
       .sound_system = kBeyondSoundSystemReserved;
 
   int32_t unused_num_channels;
-  EXPECT_FALSE(
-      MixPresentationObu::GetNumChannelsFromLayout(layout_, unused_num_channels)
-          .ok());
+  EXPECT_THAT(MixPresentationObu::GetNumChannelsFromLayout(layout_,
+                                                           unused_num_channels),
+              Not(IsOk()));
 }
 
 // --- Begin CreateFromBuffer tests ---
@@ -947,8 +1081,39 @@ TEST(CreateFromBufferTest, RejectEmptyBitstream) {
   auto buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
   ObuHeader header;
-  EXPECT_FALSE(
-      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer).ok());
+  EXPECT_THAT(
+      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer),
+      Not(IsOk()));
+}
+
+TEST(CreateFromBufferTest, FailsWithLargeCountLabel) {
+  std::vector<uint8_t> source = {// mix_presentation_id
+                                 10,
+                                 // count_label = 0xFFFFFFFF
+                                 0xff, 0xff, 0xff, 0xff, 0x0f};
+  const int64_t payload_size = source.size();
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
+  ObuHeader header;
+  EXPECT_THAT(
+      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer),
+      Not(IsOk()));
+}
+
+TEST(CreateFromBufferTest, FailsWithLargeNumSubMixes) {
+  std::vector<uint8_t> source = {// mix_presentation_id
+                                 10,
+                                 // count_label
+                                 0,
+                                 // num_sub_mixes = 0xFFFFFFFF
+                                 0xff, 0xff, 0xff, 0xff, 0x0f};
+  const int64_t payload_size = source.size();
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
+  ObuHeader header;
+  EXPECT_THAT(
+      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer),
+      Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, InvalidWithNoSubMixes) {
@@ -970,8 +1135,9 @@ TEST(CreateFromBuffer, InvalidWithNoSubMixes) {
   auto buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
   ObuHeader header;
-  EXPECT_FALSE(
-      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer).ok());
+  EXPECT_THAT(
+      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer),
+      Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, ReadsOneSubMix) {
@@ -997,17 +1163,21 @@ TEST(CreateFromBuffer, ReadsOneSubMix) {
       // localized_element_annotations[0]
       'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/1, /*num_params=*/0,
       // End RenderingConfig.
       22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
       // num_layouts
       2,
       // Start Layout1.
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemB_0_5_0 << 2),
       0, 0, 31, 0, 32,
       // Start Layout2.
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
       0, 0, 31, 0, 32
       // End SubMix.
@@ -1050,13 +1220,16 @@ TEST(CreateFromBufferTest, ReadsMixPresentationTags) {
       // Start Submix.
       1, 21,
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/1, /*num_params=*/0,
       // End RenderingConfig.
       22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
       // num_layouts
       1,
       // Start Layout0.
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
       0, 0, 31, 0, 32
       // End SubMix.
@@ -1102,13 +1275,16 @@ TEST(CreateFromBufferTest, SucceedsWithDuplicateContentLanguageTags) {
       // Start Submix.
       1, 21,
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/1, /*num_params=*/0,
       // End RenderingConfig.
       22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
       // num_layouts
       1,
       // Start Layout0.
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
       0, 0, 31, 0, 32
       // End SubMix.
@@ -1133,6 +1309,173 @@ TEST(CreateFromBufferTest, SucceedsWithDuplicateContentLanguageTags) {
   EXPECT_EQ(obu->mix_presentation_tags_->tags[1].tag_value, "en-gb");
 }
 
+TEST(CreateFromBufferTest, ReadsOptionalFields) {
+  constexpr uint8_t kZeroNumTags = 0;
+  const std::vector<uint8_t> kMixPresentationTags = {
+      // `num_tags`.
+      kZeroNumTags,
+  };
+
+  constexpr uint8_t kFourBytes = 4;
+  const std::vector<uint8_t> kOptionalFields = {
+      // `optional_fields_size`.
+      kFourBytes,
+      // `preferred_loudspeaker_renderer`.
+      0,
+      // `preferred_binaural_renderer`.
+      0,
+      // `optional_fields_remaining_bytes'.
+      'A', 'B'};
+  std::vector<uint8_t> source = {
+      // Start Mix OBU.
+      // mix_presentation_id
+      10,
+      // count_label
+      0,
+      // num_sub_mixes
+      1,
+      // Start Submix.
+      1, 21,
+      // Start RenderingConfig.
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/1, /*num_params=*/0,
+      // End RenderingConfig.
+      22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
+      // num_layouts
+      1,
+      // Start Layout0.
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
+          (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
+      0, 0, 31, 0, 32
+      // End SubMix.
+  };
+  source.insert(source.end(), kMixPresentationTags.begin(),
+                kMixPresentationTags.end());
+  source.insert(source.end(), kOptionalFields.begin(), kOptionalFields.end());
+  const int64_t payload_size = source.size();
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
+  ObuHeader header;
+  header.type_specific_flag = true;
+  auto obu =
+      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer);
+  ASSERT_THAT(obu, IsOk());
+
+  ASSERT_TRUE(obu->optional_fields_.has_value());
+  EXPECT_EQ(obu->optional_fields_->optional_fields_size, kFourBytes);
+  EXPECT_EQ(obu->optional_fields_->preferred_loudspeaker_renderer,
+            PreferredLoudspeakerRenderer::kNone);
+  EXPECT_EQ(obu->optional_fields_->preferred_binaural_renderer,
+            PreferredBinauralRenderer::kNone);
+  EXPECT_EQ(obu->optional_fields_->optional_fields_remaining_bytes,
+            std::vector<uint8_t>({'A', 'B'}));
+}
+
+TEST(CreateFromBufferTest, FailsWithMissingExpectedTagsAndOptionalFields) {
+  std::vector<uint8_t> source = {
+      // Start Mix OBU.
+      // mix_presentation_id
+      10,
+      // count_label
+      0,
+      // num_sub_mixes
+      1,
+      // Start Submix.
+      1, 21,
+      // Start RenderingConfig.
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/1, /*num_params=*/0,
+      // End RenderingConfig.
+      22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
+      // num_layouts
+      1,
+      // Start Layout0.
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
+          (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
+      0, 0, 31, 0, 32
+      // End SubMix.
+  };
+
+  // The source bitstream ends here without bits for `mix_presentation_tags`
+  // and `optional_fields`, which leads to reading failure.
+  const int64_t payload_size = source.size();
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
+  ObuHeader header;
+
+  // Here `type_specific_flag` is interpreted as `optional_fields_flag`. It
+  // requires that the optional fields (as well as the mix presentation tags)
+  // be present.
+  header.type_specific_flag = true;
+  auto obu =
+      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer);
+  EXPECT_THAT(obu, Not(IsOk()));
+}
+
+TEST(CreateFromBufferTest, FailsWithOptionalFieldsSizeLessThanTwo) {
+  constexpr uint8_t kZeroNumTags = 0;
+  const std::vector<uint8_t> kMixPresentationTags = {
+      // `num_tags`.
+      kZeroNumTags,
+  };
+
+  constexpr uint8_t kOneByte = 1;
+  const std::vector<uint8_t> kOptionalFields = {
+      // `optional_fields_size`. This value of 1 will cause reading errors.
+      kOneByte,
+      // `preferred_loudspeaker_renderer`.
+      0,
+      // `preferred_binaural_renderer`.
+      0,
+      // `optional_fields_remaining_bytes'.
+      'A', 'B'};
+
+  std::vector<uint8_t> source = {
+      // Start Mix OBU.
+      // mix_presentation_id
+      10,
+      // count_label
+      0,
+      // num_sub_mixes
+      1,
+      // Start Submix.
+      1, 21,
+      // Start RenderingConfig.
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/1, /*num_params=*/0,
+      // End RenderingConfig.
+      22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
+      // num_layouts
+      1,
+      // Start Layout0.
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
+          (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
+      0, 0, 31, 0, 32
+      // End SubMix.
+  };
+  source.insert(source.end(), kMixPresentationTags.begin(),
+                kMixPresentationTags.end());
+  source.insert(source.end(), kOptionalFields.begin(), kOptionalFields.end());
+  const int64_t payload_size = source.size();
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
+  ObuHeader header;
+
+  // Here `type_specific_flag` is interpreted as `optional_fields_flag`. It
+  // requires that the optional fields (as well as the mix presentation tags)
+  // be present.
+  header.type_specific_flag = true;
+  auto obu =
+      MixPresentationObu::CreateFromBuffer(header, payload_size, *buffer);
+  EXPECT_THAT(obu, Not(IsOk()));
+}
+
 TEST(ReadSubMixAudioElementTest, AllFieldsPresent) {
   std::vector<uint8_t> source = {
       // Start SubMixAudioElement.
@@ -1141,7 +1484,14 @@ TEST(ReadSubMixAudioElementTest, AllFieldsPresent) {
       // localized_element_annotations[0]
       'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeBinaural << 6, 0,
+      (RenderingConfig::kHeadphonesRenderingModeBinauralWorldLocked
+       << kHeadphonesRenderingModeBitShift) |
+          (true << kElementGainOffsetFlagBitShift),
+      /*rendering_config_extension_size=*/4, /*num_params=*/0,
+      // ElementGainOffsetConfigType::kValueType.
+      0,
+      // `element_gain_offset`.
+      0x7f, 0xff,
       // End RenderingConfig.
       // Start ElementMixGain
       // Parameter ID.
@@ -1166,13 +1516,24 @@ TEST(ReadSubMixAudioElementTest, AllFieldsPresent) {
       .localized_element_annotations = {"Submix 1"},
       .rendering_config =
           {.headphones_rendering_mode =
-               RenderingConfig::kHeadphonesRenderingModeBinaural},
+               RenderingConfig::kHeadphonesRenderingModeBinauralWorldLocked,
+           .element_gain_offset_config = ElementGainOffsetConfig::MakeValueType(
+               QFormatOrFloatingPoint::MakeFromQ7_8(
+                   std::numeric_limits<int16_t>::max()))},
       .element_mix_gain = MixGainParamDefinition()};
   expected_submix_audio_element.element_mix_gain.parameter_id_ = 0;
   expected_submix_audio_element.element_mix_gain.parameter_rate_ = 1;
   expected_submix_audio_element.element_mix_gain.param_definition_mode_ = true;
   expected_submix_audio_element.element_mix_gain.reserved_ = 0;
-  expected_submix_audio_element.element_mix_gain.default_mix_gain_ = 4;
+  expected_submix_audio_element.element_mix_gain.default_mix_gain_ =
+      QFormatOrFloatingPoint::MakeFromQ7_8(4);
+  EXPECT_EQ(audio_element, expected_submix_audio_element);
+  expected_submix_audio_element.element_mix_gain.parameter_id_ = 0;
+  expected_submix_audio_element.element_mix_gain.parameter_rate_ = 1;
+  expected_submix_audio_element.element_mix_gain.param_definition_mode_ = true;
+  expected_submix_audio_element.element_mix_gain.reserved_ = 0;
+  expected_submix_audio_element.element_mix_gain.default_mix_gain_ =
+      QFormatOrFloatingPoint::MakeFromQ7_8(4);
   EXPECT_EQ(audio_element, expected_submix_audio_element);
 }
 
@@ -1180,7 +1541,8 @@ TEST(ReadSubMixAudioElementTest, AllFieldsPresent) {
 TEST(ReadMixPresentationLayoutTest, LoudSpeakerWithAnchoredLoudness) {
   std::vector<uint8_t> source = {
       // Start Layout.
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
       LoudnessInfo::kAnchoredLoudness, 0, 18, 0, 19,
       // Start anchored loudness.
@@ -1318,17 +1680,21 @@ TEST(ReadMixPresentationSubMixTest, AudioElementAndMultipleLayouts) {
       // Start Submix.
       1, 21, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
       // Start RenderingConfig.
-      RenderingConfig::kHeadphonesRenderingModeStereo << 6, 0,
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/1, /*num_params=*/0,
       // End RenderingConfig.
       22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
       // num_layouts
       2,
       // Start Layout1.
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemB_0_5_0 << 2),
       0, 0, 31, 0, 32,
       // Start Layout2.
-      (Layout::kLayoutTypeLoudspeakersSsConvention << 6) |
+      (Layout::kLayoutTypeLoudspeakersSsConvention
+       << kHeadphonesRenderingModeBitShift) |
           (LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0 << 2),
       0, 0, 31, 0, 32
       // End SubMix.
@@ -1352,6 +1718,41 @@ TEST(ReadMixPresentationSubMixTest, AudioElementAndMultipleLayouts) {
             LoudspeakersSsConventionLayout(
                 {.sound_system =
                      LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0}));
+}
+
+TEST(ReadMixPresentationSubMixTest, InsertsMissingStereoLayout) {
+  std::vector<uint8_t> source = {
+      // Start Submix.
+      1, 21, 'S', 'u', 'b', 'm', 'i', 'x', ' ', '1', '\0',
+      // Start RenderingConfig.
+      RenderingConfig::kHeadphonesRenderingModeStereo
+          << kHeadphonesRenderingModeBitShift,
+      /*rendering_config_extension_size=*/0,
+      // End RenderingConfig.
+      22, 23, 0x80, 0, 24, 25, 26, 0x80, 0, 27,
+      // num_layouts
+      1,
+      // Start Layout1 (Binaural).
+      (Layout::kLayoutTypeBinaural << kLayoutTypeBitShift), 0, 0, 31, 0, 32
+      // End SubMix.
+  };
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(source));
+  MixPresentationSubMix sub_mix;
+
+  EXPECT_THAT(sub_mix.ReadAndValidate(/*count_label=*/1, *buffer), IsOk());
+
+  ASSERT_EQ(sub_mix.layouts.size(), 2);
+  // Original layout.
+  EXPECT_EQ(sub_mix.layouts[0].loudness_layout.layout_type,
+            Layout::kLayoutTypeBinaural);
+  // Added default stereo layout.
+  EXPECT_EQ(sub_mix.layouts[1].loudness_layout.layout_type,
+            Layout::kLayoutTypeLoudspeakersSsConvention);
+  EXPECT_EQ(std::get<LoudspeakersSsConventionLayout>(
+                sub_mix.layouts[1].loudness_layout.specific_layout)
+                .sound_system,
+            LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0);
 }
 
 TEST(MixPresentationTagsWriteAndValidate, WritesWithZeroTags) {
@@ -1395,8 +1796,8 @@ TEST(MixPresentationTagsWriteAndValidate,
 
   WriteBitBuffer wb(0);
 
-  EXPECT_FALSE(
-      kMixPresentationTagsWithContentLanguageTag.ValidateAndWrite(wb).ok());
+  EXPECT_THAT(kMixPresentationTagsWithContentLanguageTag.ValidateAndWrite(wb),
+              Not(IsOk()));
 }
 
 TEST(MixPresentationTagsWriteAndValidate, WritesArbitraryTags) {
@@ -1446,10 +1847,85 @@ TEST(MixPresentationTagsWriteAndValidate, InvalidForDuplicateContentIdTag) {
 
   WriteBitBuffer wb(1024);
 
-  EXPECT_FALSE(
-      kMixPresentationTagsWithDuplicateContentLanguageTag.ValidateAndWrite(wb)
-          .ok());
+  EXPECT_THAT(
+      kMixPresentationTagsWithDuplicateContentLanguageTag.ValidateAndWrite(wb),
+      Not(IsOk()));
 }
 
+TEST(MixPresentationOptionalFieldsCreateFromBufferTest,
+     ReturnsErrorForTooSmallSize) {
+  constexpr auto kOptionalFieldsWithExcessiveSize =
+      std::to_array<uint8_t>({// `optional_fields_size`.
+                              0x01,
+                              // `preferred_loudspeaker_renderer`.
+                              0});
+  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      MakeConstSpan(kOptionalFieldsWithExcessiveSize));
+
+  EXPECT_THAT(MixPresentationOptionalFields::CreateFromBuffer(*buffer),
+              Not(IsOk()));
+}
+
+TEST(MixPresentationOptionalFieldsCreateFromBufferTest,
+     ReturnsErrorForExcessiveSize) {
+  constexpr auto kOptionalFieldsWithExcessiveSize =
+      std::to_array<uint8_t>({// `optional_fields_size`.
+                              0xff, 0xff, 0xff, 0x0f,
+                              // `preferred_loudspeaker_renderer`.
+                              0,
+                              // `preferred_binaural_renderer`.
+                              0,
+                              // `optional_fields_remaining_bytes'.
+                              'A', 'B', 'C'});
+  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      MakeConstSpan(kOptionalFieldsWithExcessiveSize));
+
+  EXPECT_THAT(MixPresentationOptionalFields::CreateFromBuffer(*buffer),
+              Not(IsOk()));
+}
+
+TEST(MixPresentationOptionalFieldsWriteAndValidate,
+     WritesOptionalFieldsFiveBytes) {
+  constexpr uint8_t kFiveBytes = 5;
+  const MixPresentationOptionalFields optional_fields = {
+      .optional_fields_size = kFiveBytes,
+      .preferred_loudspeaker_renderer = PreferredLoudspeakerRenderer::kNone,
+      .preferred_binaural_renderer = PreferredBinauralRenderer::kNone,
+      .optional_fields_remaining_bytes = {1, 2, 3},
+  };
+  const std::vector<uint8_t> kExpectedBuffer = {
+      // `optional_fields_size`.
+      kFiveBytes,
+      // `preferred_loudspeaker_renderer`.
+      0,
+      // `preferred_binaural_renderer`.
+      0,
+      // `optional_fields_remaining_bytes'.
+      1, 2, 3};
+  WriteBitBuffer wb(1024);
+
+  EXPECT_THAT(optional_fields.ValidateAndWrite(wb), IsOk());
+
+  EXPECT_EQ(wb.bit_buffer(), kExpectedBuffer);
+}
+
+TEST(MixPresentationOptionalFieldsWriteAndValidate,
+     InvalidForMismatchingSizes) {
+  // When `optional_fields_size` is 5, minus the 2 bytes taken by
+  // `preferred_loudspeaker_renderer` and `preferred_binaural_renderer`,
+  // it means that there should be only 3 bytes in
+  // `optional_fields_remaining_bytes`. But we set
+  // `optional_fields_remaining_bytes` with 4 bytes, which leads to failure.
+  constexpr uint8_t kFiveBytes = 5;
+  const MixPresentationOptionalFields optional_fields = {
+      .optional_fields_size = kFiveBytes,
+      .preferred_loudspeaker_renderer = PreferredLoudspeakerRenderer::kNone,
+      .preferred_binaural_renderer = PreferredBinauralRenderer::kNone,
+      .optional_fields_remaining_bytes = {1, 2, 3, 4},
+  };
+  WriteBitBuffer wb(1024);
+
+  EXPECT_THAT(optional_fields.ValidateAndWrite(wb), Not(IsOk()));
+}
 }  // namespace
 }  // namespace iamf_tools

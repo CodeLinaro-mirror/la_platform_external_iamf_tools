@@ -53,6 +53,9 @@ class LookupTables {
         {PROFILE_VERSION_SIMPLE, kIamfSimpleProfile},
         {PROFILE_VERSION_BASE, kIamfBaseProfile},
         {PROFILE_VERSION_BASE_ENHANCED, kIamfBaseEnhancedProfile},
+        {PROFILE_VERSION_BASE_ADVANCED, kIamfBaseAdvancedProfile},
+        {PROFILE_VERSION_ADVANCED1, kIamfAdvanced1Profile},
+        {PROFILE_VERSION_ADVANCED2, kIamfAdvanced2Profile},
         {PROFILE_VERSION_RESERVED_255, kIamfReserved255Profile},
     });
   }();
@@ -117,8 +120,7 @@ class LookupTables {
          {AAC_SAMPLE_FREQUENCY_INDEX_8000, k8000},
          {AAC_SAMPLE_FREQUENCY_INDEX_7350, k7350},
          {AAC_SAMPLE_FREQUENCY_INDEX_RESERVED_A, kReservedA},
-         {AAC_SAMPLE_FREQUENCY_INDEX_RESERVED_B, kReservedB},
-         {AAC_SAMPLE_FREQUENCY_INDEX_ESCAPE_VALUE, kEscapeValue}});
+         {AAC_SAMPLE_FREQUENCY_INDEX_RESERVED_B, kReservedB}});
   }();
 
   inline static constexpr auto kProtoAndInternalLoudspeakerLayouts = []() {
@@ -164,6 +166,13 @@ class LookupTables {
             {EXPANDED_LOUDSPEAKER_LAYOUT_STEREO_TP_SI,
              kExpandedLayoutStereoTpSi},
             {EXPANDED_LOUDSPEAKER_LAYOUT_TOP_6_CH, kExpandedLayoutTop6Ch},
+            {EXPANDED_LOUDSPEAKER_LAYOUT_10_2_9_3_CH, kExpandedLayout10_2_9_3},
+            {EXPANDED_LOUDSPEAKER_LAYOUT_LFE_PAIR, kExpandedLayoutLfePair},
+            {EXPANDED_LOUDSPEAKER_LAYOUT_BOTTOM_3_CH, kExpandedLayoutBottom3Ch},
+            {EXPANDED_LOUDSPEAKER_LAYOUT_7_1_5_4_CH, kExpandedLayout7_1_5_4Ch},
+            {EXPANDED_LOUDSPEAKER_LAYOUT_BOTTOM_4_CH, kExpandedLayoutBottom4Ch},
+            {EXPANDED_LOUDSPEAKER_LAYOUT_TOP_1_CH, kExpandedLayoutTop1Ch},
+            {EXPANDED_LOUDSPEAKER_LAYOUT_TOP_5_CH, kExpandedLayoutTop5Ch},
         });
       }();
 
@@ -187,6 +196,7 @@ class LookupTables {
         {SOUND_SYSTEM_11_2_3_0, kSoundSystem11_2_3_0},
         {SOUND_SYSTEM_12_0_1_0, kSoundSystem12_0_1_0},
         {SOUND_SYSTEM_13_6_9_0, kSoundSystem13_6_9_0},
+        {SOUND_SYSTEM_14_5_7_4, kSoundSystem14_5_7_4},
     });
   }();
 
@@ -198,13 +208,35 @@ class LookupTables {
                   LoudnessInfo::InfoTypeBitmask>>(
         {{LOUDNESS_INFO_TYPE_TRUE_PEAK, kTruePeak},
          {LOUDNESS_INFO_TYPE_ANCHORED_LOUDNESS, kAnchoredLoudness},
-         {LOUDNESS_INFO_TYPE_RESERVED_4, kInfoTypeBitMask4},
+         {LOUDNESS_INFO_TYPE_LIVE, kLive},
          {LOUDNESS_INFO_TYPE_RESERVED_8, kInfoTypeBitMask8},
          {LOUDNESS_INFO_TYPE_RESERVED_16, kInfoTypeBitMask16},
          {LOUDNESS_INFO_TYPE_RESERVED_32, kInfoTypeBitMask32},
          {LOUDNESS_INFO_TYPE_RESERVED_64, kInfoTypeBitMask64},
          {LOUDNESS_INFO_TYPE_RESERVED_128, kInfoTypeBitMask128}});
   }();
+
+  inline static constexpr auto kProtoAndInternalPreferredLoudspeakerRenderer =
+      []() {
+        using enum iamf_tools_cli_proto::PreferredLoudspeakerRenderer;
+        using enum PreferredLoudspeakerRenderer;
+        return std::to_array<
+            std::pair<iamf_tools_cli_proto::PreferredLoudspeakerRenderer,
+                      PreferredLoudspeakerRenderer>>(
+            {{PREFERRED_LOUDSPEAKER_RENDERER_NONE, kNone},
+             {PREFERRED_LOUDSPEAKER_RENDERER_RESERVED_255, kReservedEnd}});
+      }();
+
+  inline static constexpr auto kProtoAndInternalPreferredBinauralRenderer =
+      []() {
+        using enum iamf_tools_cli_proto::PreferredBinauralRenderer;
+        using enum PreferredBinauralRenderer;
+        return std::to_array<
+            std::pair<iamf_tools_cli_proto::PreferredBinauralRenderer,
+                      PreferredBinauralRenderer>>(
+            {{PREFERRED_BINAURAL_RENDERER_NONE, kNone},
+             {PREFERRED_BINAURAL_RENDERER_RESERVED_255, kReservedEnd}});
+      }();
 
   inline static constexpr auto kProtoArbitraryObuTypeAndInternalObuTypes =
       []() {
@@ -235,7 +267,7 @@ class LookupTables {
              {OBU_IA_AUDIO_FRAME_ID_15, kObuIaAudioFrameId15},
              {OBU_IA_AUDIO_FRAME_ID_16, kObuIaAudioFrameId16},
              {OBU_IA_AUDIO_FRAME_ID_17, kObuIaAudioFrameId17},
-             {OBU_IA_RESERVED_24, kObuIaReserved24},
+             {OBU_IA_METADATA, kObuIaMetadata},
              {OBU_IA_RESERVED_25, kObuIaReserved25},
              {OBU_IA_RESERVED_26, kObuIaReserved26},
              {OBU_IA_RESERVED_27, kObuIaReserved27},

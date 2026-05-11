@@ -17,18 +17,18 @@
 #include <memory>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/status_matchers.h"
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/common/read_bit_buffer.h"
+#include "iamf/obu/arbitrary_obu.h"
+#include "iamf/obu/audio_element.h"
 #include "iamf/obu/audio_frame.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
-#include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/types.h"
@@ -37,9 +37,15 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::IsEmpty;
 using ::testing::Key;
-using ::testing::Pointee;
+using ::testing::Not;
 using ::testing::UnorderedElementsAre;
+
+using absl::MakeConstSpan;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 constexpr DecodedUleb128 kFirstCodecConfigId = 1;
 constexpr DecodedUleb128 kSecondCodecConfigId = 2;
@@ -54,34 +60,31 @@ constexpr int kObuTypeBitShift = 3;
 std::vector<uint8_t> AddSequenceHeaderAndSerializeObusExpectOk(
     const std::list<const ObuBase*>& input_ia_sequence_without_header) {
   const IASequenceHeaderObu ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<const ObuBase*> input_ia_sequence(input_ia_sequence_without_header);
   input_ia_sequence.push_front(&ia_sequence_header);
   return SerializeObusExpectOk(input_ia_sequence);
 }
 
 TEST(ProcessDescriptorObus, FailsWithEmptyBitstream) {
-  DescriptorObuParser parser;
   const std::vector<uint8_t> bitstream_without_ia_sequence_header =
       SerializeObusExpectOk({});
 
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(bitstream_without_ia_sequence_header));
   bool insufficient_data;
-  EXPECT_FALSE(parser
-                   .ProcessDescriptorObus(
-                       /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
-                       insufficient_data)
-                   .ok());
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
+                  /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
+                  insufficient_data),
+              Not(IsOk()));
   // There's no data (and `is_exhaustive_and_exact` is false), so we need more
   // data to proceed.
   EXPECT_TRUE(insufficient_data);
 }
 
 TEST(ProcessDescriptorObus, CollectsCodecConfigsBeforeATemporalUnit) {
-  DescriptorObuParser parser;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   AddOpusCodecConfigWithId(kSecondCodecConfigId, input_codec_configs);
   AudioFrameObu input_audio_frame(
@@ -95,21 +98,20 @@ TEST(ProcessDescriptorObus, CollectsCodecConfigsBeforeATemporalUnit) {
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(two_codec_configs_and_audio_frame));
   bool insufficient_data;
-  auto parsed_obus = parser.ProcessDescriptorObus(
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
       /*is_exhaustive_and_exact=*/false, *read_bit_buffer, insufficient_data);
   ASSERT_THAT(parsed_obus, IsOk());
 
   EXPECT_THAT(parsed_obus->codec_config_obus,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId),
-                                           Key(kSecondCodecConfigId))));
+              UnorderedElementsAre(Key(kFirstCodecConfigId),
+                                   Key(kSecondCodecConfigId)));
   // `insufficient_data` is false because we have successfully read all provided
   // descriptor obus up to the temporal unit.
   EXPECT_FALSE(insufficient_data);
 }
 
-TEST(ProcessDescriptorObus, IgnoresImplausibleCodecConfigObus) {
-  DescriptorObuParser parser;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+TEST(ProcessDescriptorObus, IgnoresImplausibleCodecConfigsById) {
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   std::vector<uint8_t> bitstream = AddSequenceHeaderAndSerializeObusExpectOk(
       {&input_codec_configs.at(kFirstCodecConfigId)});
@@ -130,20 +132,19 @@ TEST(ProcessDescriptorObus, IgnoresImplausibleCodecConfigObus) {
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(bitstream));
   bool insufficient_data;
 
-  auto parsed_obus = parser.ProcessDescriptorObus(
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
       /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
   ASSERT_THAT(parsed_obus, IsOk());
 
   // We only find the valid Codec Config OBU, with no sign of the tiny one.
   EXPECT_THAT(parsed_obus->codec_config_obus,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId))));
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
   // The buffer advanced past the tiny Codec Config OBU.
   EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
 }
 
 TEST(ProcessDescriptorObus, CollectsCodecConfigsAtEndOfBitstream) {
-  DescriptorObuParser parser;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   AddOpusCodecConfigWithId(kSecondCodecConfigId, input_codec_configs);
   const auto two_codec_configs_at_end_of_bitstream =
@@ -154,21 +155,20 @@ TEST(ProcessDescriptorObus, CollectsCodecConfigsAtEndOfBitstream) {
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(two_codec_configs_at_end_of_bitstream));
   bool insufficient_data;
-  auto parsed_obus = parser.ProcessDescriptorObus(
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
       /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
   ASSERT_THAT(parsed_obus, IsOk());
   // `is_exhaustive_and_exact` is true so it could not be a more-data situation.
   EXPECT_FALSE(insufficient_data);
 
   EXPECT_THAT(parsed_obus->codec_config_obus,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId),
-                                           Key(kSecondCodecConfigId))));
+              UnorderedElementsAre(Key(kFirstCodecConfigId),
+                                   Key(kSecondCodecConfigId)));
 }
 
 TEST(ProcessDescriptorObus,
      DoesNotCollectCodecConfigsAtEndOfBitstreamWithoutIsExhaustiveAndExact) {
-  DescriptorObuParser parser;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   AddOpusCodecConfigWithId(kSecondCodecConfigId, input_codec_configs);
   const auto two_codec_configs_at_end_of_bitstream =
@@ -180,11 +180,10 @@ TEST(ProcessDescriptorObus,
       absl::MakeConstSpan(two_codec_configs_at_end_of_bitstream));
   auto start_position = read_bit_buffer->Tell();
   bool insufficient_data;
-  EXPECT_FALSE(parser
-                   .ProcessDescriptorObus(
-                       /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
-                       insufficient_data)
-                   .ok());
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
+                  /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
+                  insufficient_data),
+              Not(IsOk()));
   // `is_exhaustive_and_exact` is false so we won't know it's the end of the
   // bitstream until we see a temporal unit.  Need more data to know we're done.
   EXPECT_TRUE(insufficient_data);
@@ -192,14 +191,13 @@ TEST(ProcessDescriptorObus,
 }
 
 TEST(ProcessDescriptorObus, CollectsIaSequenceHeaderWithoutOtherObus) {
-  DescriptorObuParser parser;
   const auto only_ia_sequence_header =
       AddSequenceHeaderAndSerializeObusExpectOk({});
 
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(only_ia_sequence_header));
   bool insufficient_data;
-  auto parsed_obus = parser.ProcessDescriptorObus(
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
       /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
   ASSERT_THAT(parsed_obus, IsOk());
 
@@ -211,11 +209,10 @@ TEST(ProcessDescriptorObus, CollectsIaSequenceHeaderWithoutOtherObus) {
 }
 
 TEST(ProcessDescriptorObus, DescriptorObusMustStartWithIaSequenceHeader) {
-  DescriptorObuParser parser;
   const IASequenceHeaderObu input_ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
 
   // Descriptor OBUs must start with IA Sequence Header.
@@ -226,7 +223,7 @@ TEST(ProcessDescriptorObus, DescriptorObusMustStartWithIaSequenceHeader) {
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(ia_sequence_header_then_codec_config));
   bool insufficient_data;
-  EXPECT_THAT(parser.ProcessDescriptorObus(
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
                   /*is_exhaustive_and_exact=*/true, *read_bit_buffer,
                   insufficient_data),
               IsOk());
@@ -239,28 +236,26 @@ TEST(ProcessDescriptorObus, DescriptorObusMustStartWithIaSequenceHeader) {
 
   read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(codec_config_then_ia_sequence_header));
-  EXPECT_FALSE(parser
-                   .ProcessDescriptorObus(
-                       /*is_exhaustive_and_exact=*/true, *read_bit_buffer,
-                       insufficient_data)
-                   .ok());
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
+                  /*is_exhaustive_and_exact=*/true, *read_bit_buffer,
+                  insufficient_data),
+              Not(IsOk()));
   // `insufficient_data` is false as the error was due to an invalid ordering of
   // OBUs, rather than not having enough data.
   EXPECT_FALSE(insufficient_data);
 }
 
 TEST(ProcessDescriptorObus, SucceedsWithSuccessiveRedundantSequenceHeaders) {
-  DescriptorObuParser parser;
   const IASequenceHeaderObu input_redundant_ia_sequence_header(
-      ObuHeader{.obu_redundant_copy = true}, IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader{.obu_redundant_copy = true}, ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const auto bitstream = AddSequenceHeaderAndSerializeObusExpectOk(
       {&input_redundant_ia_sequence_header});
 
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(bitstream));
   bool insufficient_data;
-  EXPECT_THAT(parser.ProcessDescriptorObus(
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
                   /*is_exhaustive_and_exact=*/true, *read_bit_buffer,
                   insufficient_data),
               IsOk());
@@ -268,10 +263,9 @@ TEST(ProcessDescriptorObus, SucceedsWithSuccessiveRedundantSequenceHeaders) {
 }
 
 TEST(ProcessDescriptorObus, ConsumesUpToNextNonRedundantSequenceHeader) {
-  DescriptorObuParser parser;
   const IASequenceHeaderObu input_non_redundant_ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   auto buffer =
       SerializeObusExpectOk({&input_non_redundant_ia_sequence_header});
   const int64_t first_ia_sequence_size = buffer.size();
@@ -285,7 +279,7 @@ TEST(ProcessDescriptorObus, ConsumesUpToNextNonRedundantSequenceHeader) {
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(buffer));
   bool insufficient_data;
-  EXPECT_THAT(parser.ProcessDescriptorObus(
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
                   /*is_exhaustive_and_exact=*/true, *read_bit_buffer,
                   insufficient_data),
               IsOk());
@@ -297,8 +291,7 @@ TEST(ProcessDescriptorObus, ConsumesUpToNextNonRedundantSequenceHeader) {
 }
 
 TEST(ProcessDescriptorObus, CollectsIaSequenceHeaderWithCodecConfigs) {
-  DescriptorObuParser parser;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   const DecodedUleb128 kFirstCodecConfigId = 123;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   const DecodedUleb128 kSecondCodecConfigId = 124;
@@ -311,7 +304,7 @@ TEST(ProcessDescriptorObus, CollectsIaSequenceHeaderWithCodecConfigs) {
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(ia_sequence_header_with_codec_configs));
   bool insufficient_data;
-  auto parsed_obus = parser.ProcessDescriptorObus(
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
       /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
   ASSERT_THAT(parsed_obus, IsOk());
 
@@ -319,21 +312,156 @@ TEST(ProcessDescriptorObus, CollectsIaSequenceHeaderWithCodecConfigs) {
   EXPECT_EQ(parsed_obus->ia_sequence_header.GetPrimaryProfile(),
             ProfileVersion::kIamfSimpleProfile);
   EXPECT_THAT(parsed_obus->codec_config_obus,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId),
-                                           Key(kSecondCodecConfigId))));
+              UnorderedElementsAre(Key(kFirstCodecConfigId),
+                                   Key(kSecondCodecConfigId)));
+}
+
+TEST(ProcessDescriptorObus, DropsUnknownCodecIds) {
+  // Configure a Codec Config OBU with an unknown codec ID, this implies some
+  // future codec which we do not yet handle.
+  ArbitraryObu codec_config_obu(
+      kObuIaCodecConfig, ObuHeader(),
+      {// `codec_config_id`.
+       0x22,
+       // `codec_id`.
+       'f', 'a', 'k', 'e',
+       // `num_samples_per_frame`.
+       0x08,
+       // `audio_roll_distance`.
+       0x00, 0x00,
+       // Begin an imaginary `decoder_config`. For
+       // convenience it has the same
+       // syntax as LPCM.
+       // `sample_format_flags`.
+       0x01,
+       // `sample_size`.
+       0x10,
+       // `sample_rate`.
+       0x00, 0x00, 0xbb, 0x80},
+      ArbitraryObu::kInsertionHookAfterIaSequenceHeader);
+  auto audio_element = AudioElementObu::CreateForMonoAmbisonics(
+      ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kFirstCodecConfigId,
+      {kFirstSubstreamId}, /*channel_mapping=*/{0});
+  ASSERT_THAT(audio_element, IsOk());
+
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      AddSequenceHeaderAndSerializeObusExpectOk(
+          {&codec_config_obu, &*audio_element}));
+
+  bool insufficient_data;
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
+      /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
+  ASSERT_THAT(parsed_obus, IsOk());
+
+  // We only find the valid Codec Config OBU. The audio element is ignored
+  // because its Codec Config ID was transitively unknown.
+  EXPECT_THAT(parsed_obus->codec_config_obus, IsEmpty());
+  EXPECT_THAT(parsed_obus->audio_elements, IsEmpty());
+  // The buffer advanced past the audio element OBU.
+  EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
+}
+
+TEST(ProcessDescriptorObus, IgnoresAudioElementWithUnknownAmbisonicsMode) {
+  CodecConfigsById input_codec_configs;
+  constexpr DecodedUleb128 kFirstCodecConfigId = 3;
+  AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
+  // Configure an audio element with an unknown ambisonics mode, this implies
+  // some future coding mode which we do not yet handle.
+  ArbitraryObu audio_element_with_unknown_ambisonics_mode(
+      kObuIaAudioElement, ObuHeader(),
+      {
+          // `audio_element_id=1`.
+          0x01,
+          // `extension_type == 7` (upper 3 bits).
+          7 << 5,
+          // `codec_config_id=3`.
+          0x03,
+          // `num_substreams=1`.
+          0x01,
+          // `audio_substream_id[0]`.
+          0x00,
+          // `num_parameters`.
+          0x00,
+          // `ambisonics_mode`.
+          7,
+          // Unknown `extension_type` value.
+          'f',
+          'a',
+          'k',
+          'e',
+      },
+      ArbitraryObu::kInsertionHookAfterAudioElements);
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      AddSequenceHeaderAndSerializeObusExpectOk(
+          {&input_codec_configs.at(kFirstCodecConfigId),
+           &audio_element_with_unknown_ambisonics_mode}));
+
+  bool insufficient_data;
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
+      /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
+  ASSERT_THAT(parsed_obus, IsOk());
+
+  // We only find the valid Codec Config OBU. The audio element is ignored
+  // because its ambisonics mode is unknown.
+  EXPECT_THAT(parsed_obus->codec_config_obus,
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
+  EXPECT_THAT(parsed_obus->audio_elements, IsEmpty());
+  EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
+}
+
+TEST(ProcessDescriptorObus, IgnoresReservedObu) {
+  ArbitraryObu reserved_obu(kObuIaReserved30, ObuHeader(), /*payload=*/{},
+                            ArbitraryObu::kInsertionHookAfterIaSequenceHeader);
+  const std::vector<uint8_t> bitstream =
+      AddSequenceHeaderAndSerializeObusExpectOk({&reserved_obu});
+  auto read_bit_buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(bitstream));
+  bool insufficient_data;
+
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
+      /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
+
+  // Check that parsing succeeding and consumed everything.
+  EXPECT_THAT(parsed_obus, IsOk());
+  EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
+  // TODO(b/387550488): Check collected reserved OBUs, once they are no longer
+  //                    ignored.
+}
+
+TEST(ProcessDescriptorObus, DropsMixPresentationWithZeroSubMixes) {
+  // Configure a mix presentation with zero submixes, this is degenerate, but
+  // the official test suite allows it to be ignored.
+  ArbitraryObu mix_presentation_obu(
+      kObuIaMixPresentation, ObuHeader(),
+      {// `mix_presentation_id=1`.
+       0x01,
+       // `count_label`
+       0x00,
+       // `num_submixes=0`.
+       0x00},
+      ArbitraryObu::kInsertionHookAfterMixPresentations);
+
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      AddSequenceHeaderAndSerializeObusExpectOk({&mix_presentation_obu}));
+  bool insufficient_data;
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
+      /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
+  ASSERT_THAT(parsed_obus, IsOk());
+  EXPECT_FALSE(insufficient_data);
+
+  EXPECT_TRUE(parsed_obus->mix_presentation_obus.empty());
 }
 
 // Returns a bitstream with all the descriptor obus for a zeroth order
 // ambisonics stream.
 std::vector<uint8_t> InitAllDescriptorsForZerothOrderAmbisonics() {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
       input_codec_configs, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -346,7 +474,6 @@ std::vector<uint8_t> InitAllDescriptorsForZerothOrderAmbisonics() {
 
 // Descriptor obus only, is_exhaustive_and_exact = true.
 TEST(ProcessDescriptorObus, SucceedsWithoutTemporalUnitFollowing) {
-  DescriptorObuParser parser;
   auto zeroth_order_ambisonics_descriptor_obus =
       InitAllDescriptorsForZerothOrderAmbisonics();
 
@@ -354,7 +481,7 @@ TEST(ProcessDescriptorObus, SucceedsWithoutTemporalUnitFollowing) {
       absl::MakeConstSpan(zeroth_order_ambisonics_descriptor_obus));
   bool insufficient_data;
 
-  auto parsed_obus = parser.ProcessDescriptorObus(
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
       /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
   ASSERT_THAT(parsed_obus, IsOk());
 
@@ -362,9 +489,9 @@ TEST(ProcessDescriptorObus, SucceedsWithoutTemporalUnitFollowing) {
   EXPECT_EQ(parsed_obus->ia_sequence_header.GetPrimaryProfile(),
             ProfileVersion::kIamfSimpleProfile);
   EXPECT_THAT(parsed_obus->codec_config_obus,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId))));
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
   EXPECT_THAT(parsed_obus->audio_elements,
-              Pointee(UnorderedElementsAre(Key(kFirstAudioElementId))));
+              UnorderedElementsAre(Key(kFirstAudioElementId)));
   EXPECT_EQ(parsed_obus->mix_presentation_obus.size(), 1);
   EXPECT_EQ(parsed_obus->mix_presentation_obus.front().GetMixPresentationId(),
             kFirstMixPresentationId);
@@ -373,7 +500,6 @@ TEST(ProcessDescriptorObus, SucceedsWithoutTemporalUnitFollowing) {
 // Descriptor obus only, is_exhaustive_and_exact = false.
 TEST(ProcessDescriptorObus,
      RejectsWithoutTemporalUnitFollowingAndNotExhaustive) {
-  DescriptorObuParser parser;
   auto zeroth_order_ambisonics_descriptor_obus =
       InitAllDescriptorsForZerothOrderAmbisonics();
 
@@ -382,11 +508,10 @@ TEST(ProcessDescriptorObus,
   auto start_position = read_bit_buffer->Tell();
   bool insufficient_data;
 
-  EXPECT_FALSE(parser
-                   .ProcessDescriptorObus(
-                       /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
-                       insufficient_data)
-                   .ok());
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
+                  /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
+                  insufficient_data),
+              Not(IsOk()));
 
   // We've received a valid bitstream so far but not complete.
   EXPECT_TRUE(insufficient_data);
@@ -398,7 +523,6 @@ TEST(ProcessDescriptorObus,
 // true
 TEST(ProcessDescriptorObusTest,
      RejectDescriptorObusWithTemporalUnitFollowingAndIsExhaustiveAndExact) {
-  DescriptorObuParser parser;
   auto bitstream = InitAllDescriptorsForZerothOrderAmbisonics();
 
   AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
@@ -412,11 +536,10 @@ TEST(ProcessDescriptorObusTest,
   auto start_position = read_bit_buffer->Tell();
   bool insufficient_data;
 
-  EXPECT_FALSE(parser
-                   .ProcessDescriptorObus(
-                       /*is_exhaustive_and_exact=*/true, *read_bit_buffer,
-                       insufficient_data)
-                   .ok());
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
+                  /*is_exhaustive_and_exact=*/true, *read_bit_buffer,
+                  insufficient_data),
+              Not(IsOk()));
 
   // We failed with sufficient data.
   EXPECT_FALSE(insufficient_data);
@@ -428,7 +551,6 @@ TEST(ProcessDescriptorObusTest,
 // Descriptor obus + temporal unit header following, is_exhaustive_and_exact =
 // false.
 TEST(ProcessDescriptorObusTest, SucceedsWithTemporalUnitFollowing) {
-  DescriptorObuParser parser;
   auto bitstream = InitAllDescriptorsForZerothOrderAmbisonics();
   const int64_t descriptors_size = bitstream.size();
 
@@ -442,7 +564,7 @@ TEST(ProcessDescriptorObusTest, SucceedsWithTemporalUnitFollowing) {
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(bitstream));
   bool insufficient_data;
 
-  auto parsed_obus = parser.ProcessDescriptorObus(
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
       /*is_exhaustive_and_exact=*/false, *read_bit_buffer, insufficient_data);
   ASSERT_THAT(parsed_obus, IsOk());
 
@@ -450,9 +572,9 @@ TEST(ProcessDescriptorObusTest, SucceedsWithTemporalUnitFollowing) {
   EXPECT_EQ(parsed_obus->ia_sequence_header.GetPrimaryProfile(),
             ProfileVersion::kIamfSimpleProfile);
   EXPECT_THAT(parsed_obus->codec_config_obus,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId))));
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
   EXPECT_THAT(parsed_obus->audio_elements,
-              Pointee(UnorderedElementsAre(Key(kFirstAudioElementId))));
+              UnorderedElementsAre(Key(kFirstAudioElementId)));
   EXPECT_EQ(parsed_obus->mix_presentation_obus.size(), 1);
   EXPECT_EQ(parsed_obus->mix_presentation_obus.front().GetMixPresentationId(),
             kFirstMixPresentationId);
@@ -462,11 +584,34 @@ TEST(ProcessDescriptorObusTest, SucceedsWithTemporalUnitFollowing) {
   EXPECT_EQ(read_bit_buffer->Tell(), descriptors_size * 8);
 }
 
+TEST(ProcessDescriptorObus, BypassesDuplicateAudioElementId) {
+  CodecConfigsById input_codec_configs;
+  AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
+  AudioElementsById audio_elements_with_data;
+  AddAmbisonicsMonoAudioElementWithSubstreamIds(
+      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
+      input_codec_configs, audio_elements_with_data);
+  auto bitstream_with_duplicate_audio_element_id =
+      AddSequenceHeaderAndSerializeObusExpectOk(
+          {&input_codec_configs.at(kFirstCodecConfigId),
+           &audio_elements_with_data.at(kFirstAudioElementId).obu,
+           &audio_elements_with_data.at(kFirstAudioElementId).obu});
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      MakeConstSpan(bitstream_with_duplicate_audio_element_id));
+
+  bool insufficient_data;
+  auto parsed_obus = DescriptorObuParser::ProcessDescriptorObus(
+      /*is_exhaustive_and_exact=*/true, *read_bit_buffer, insufficient_data);
+  ASSERT_THAT(parsed_obus, IsOk());
+
+  EXPECT_THAT(parsed_obus->audio_elements,
+              UnorderedElementsAre(Key(kFirstAudioElementId)));
+}
+
 // Descriptor obus + non_temporal_unit_header following but not enough data to
 // read last obu.
 TEST(ProcessDescriptorObusTest,
      RejectDescriptorObusWithNonTemporalUnitHeaderFollowingAndNotEnoughData) {
-  DescriptorObuParser parser;
   auto bitstream = InitAllDescriptorsForZerothOrderAmbisonics();
 
   std::vector<uint8_t> extra_descriptor_obu_header_bytes = {
@@ -482,11 +627,10 @@ TEST(ProcessDescriptorObusTest,
   auto start_position = read_bit_buffer->Tell();
   bool insufficient_data;
 
-  EXPECT_FALSE(parser
-                   .ProcessDescriptorObus(
-                       /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
-                       insufficient_data)
-                   .ok());
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
+                  /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
+                  insufficient_data),
+              Not(IsOk()));
 
   // We've received a valid bitstream so far but not complete.
   EXPECT_TRUE(insufficient_data);
@@ -496,7 +640,6 @@ TEST(ProcessDescriptorObusTest,
 
 // Descriptor obus + partial header following.
 TEST(ProcessDescriptorObus, RejectsDescriptorObusWithPartialHeaderFollowing) {
-  DescriptorObuParser parser;
   auto bitstream = InitAllDescriptorsForZerothOrderAmbisonics();
 
   std::vector<uint8_t> partial_header_obu = {0x80};
@@ -508,11 +651,10 @@ TEST(ProcessDescriptorObus, RejectsDescriptorObusWithPartialHeaderFollowing) {
   auto start_position = read_bit_buffer->Tell();
   bool insufficient_data;
 
-  EXPECT_FALSE(parser
-                   .ProcessDescriptorObus(
-                       /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
-                       insufficient_data)
-                   .ok());
+  EXPECT_THAT(DescriptorObuParser::ProcessDescriptorObus(
+                  /*is_exhaustive_and_exact=*/false, *read_bit_buffer,
+                  insufficient_data),
+              Not(IsOk()));
 
   // We've received a valid bitstream so far but not complete.
   EXPECT_TRUE(insufficient_data);

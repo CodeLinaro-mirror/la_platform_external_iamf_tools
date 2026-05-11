@@ -12,13 +12,19 @@
 #ifndef OBU_OBU_HEADER_H_
 #define OBU_OBU_HEADER_H_
 
+#include <array>
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "iamf/common/leb_generator.h"
 #include "iamf/common/read_bit_buffer.h"
+#include "iamf/common/utils/map_utils.h"
 #include "iamf/common/write_bit_buffer.h"
 #include "iamf/obu/types.h"
 
@@ -50,7 +56,7 @@ enum ObuType : uint8_t {
   kObuIaAudioFrameId15 = 21,
   kObuIaAudioFrameId16 = 22,
   kObuIaAudioFrameId17 = 23,
-  kObuIaReserved24 = 24,
+  kObuIaMetadata = 24,
   kObuIaReserved25 = 25,
   kObuIaReserved26 = 26,
   kObuIaReserved27 = 27,
@@ -61,7 +67,52 @@ enum ObuType : uint8_t {
 };
 
 template <typename Sink>
-void AbslStringify(Sink& sink, ObuType obu_type);
+void AbslStringify(Sink& sink, ObuType obu_type) {
+  constexpr auto kObuTypeAndDebugString =
+      std::to_array<std::pair<ObuType, absl::string_view>>({
+          {kObuIaCodecConfig, "Codec Config"},
+          {kObuIaAudioElement, "Audio Element"},
+          {kObuIaMixPresentation, "Mix Presentation"},
+          {kObuIaParameterBlock, "Parameter Block"},
+          {kObuIaTemporalDelimiter, "Temporal Delimiter"},
+          {kObuIaAudioFrame, "Audio Frame (explicit ID)"},
+          {kObuIaAudioFrameId0, "Audio Frame ID 0"},
+          {kObuIaAudioFrameId1, "Audio Frame ID 1"},
+          {kObuIaAudioFrameId2, "Audio Frame ID 2"},
+          {kObuIaAudioFrameId3, "Audio Frame ID 3"},
+          {kObuIaAudioFrameId4, "Audio Frame ID 4"},
+          {kObuIaAudioFrameId5, "Audio Frame ID 5"},
+          {kObuIaAudioFrameId6, "Audio Frame ID 6"},
+          {kObuIaAudioFrameId7, "Audio Frame ID 7"},
+          {kObuIaAudioFrameId8, "Audio Frame ID 8"},
+          {kObuIaAudioFrameId9, "Audio Frame ID 9"},
+          {kObuIaAudioFrameId10, "Audio Frame ID 10"},
+          {kObuIaAudioFrameId11, "Audio Frame ID 11"},
+          {kObuIaAudioFrameId12, "Audio Frame ID 12"},
+          {kObuIaAudioFrameId13, "Audio Frame ID 13"},
+          {kObuIaAudioFrameId14, "Audio Frame ID 14"},
+          {kObuIaAudioFrameId15, "Audio Frame ID 15"},
+          {kObuIaAudioFrameId16, "Audio Frame ID 16"},
+          {kObuIaAudioFrameId17, "Audio Frame ID 17"},
+          {kObuIaMetadata, "Metadata"},
+          {kObuIaReserved25, "Reserved 25"},
+          {kObuIaReserved26, "Reserved 26"},
+          {kObuIaReserved27, "Reserved 27"},
+          {kObuIaReserved28, "Reserved 28"},
+          {kObuIaReserved29, "Reserved 29"},
+          {kObuIaReserved30, "Reserved 30"},
+          {kObuIaSequenceHeader, "IA Sequence Header"},
+      });
+  static const auto kObuTypeToDebugString =
+      BuildStaticMapFromPairs(kObuTypeAndDebugString);
+
+  auto debug_string = LookupInMap(*kObuTypeToDebugString, obu_type, "ObuType");
+  if (debug_string.ok()) {
+    sink.Append(*debug_string);
+  } else {
+    sink.Append(absl::StrCat("Unknown ObuType(", obu_type, ")"));
+  }
+}
 
 struct HeaderMetadata {
   ObuType obu_type;
@@ -99,6 +150,43 @@ struct ObuHeader {
   absl::Status ReadAndValidate(ReadBitBuffer& rb,
                                int64_t& output_payload_serialized_size);
 
+  /*!\brief Returns true if the optional fields flag is present and set.
+   *
+   * \return true if the optional fields flag is present and set, false if it is
+   *         absent or if not relevant to the OBU type.
+   */
+  bool GetOptionalFieldsFlag() const;
+
+  /*!\brief Returns true if the OBU is a key frame.
+   *
+   * Note: The underlying field is called `is_not_key_frame` in the IAMF
+   * specification. This function returns the opposite of that field, for
+   * temporal delimiter OBUs.
+   *
+   * \return true if the OBU is a key frame, false if it is not a key frame, or
+   *         is not a temporal delimiter OBU.
+   */
+  bool GetIsKeyFrame() const;
+
+  /*!\brief Returns true if the trimming status flag is present and set.
+   *
+   * \return true if the trimming status flag is present and set, false if it is
+   *         absent or if not relevant to the OBU type.
+   */
+  bool GetObuTrimmingStatusFlag() const;
+
+  /*!\brief Returns true if the extension header is present.
+   *
+   * \return true if the extension header is present, false otherwise.
+   */
+  bool GetExtensionHeaderFlag() const;
+
+  /*!\brief Returns the size of the extension header in bytes.
+   *
+   * \return the size of the extension header in bytes, or 0 if it is absent.
+   */
+  DecodedUleb128 GetExtensionHeaderSize() const;
+
   /*!\brief Prints logging information about an `ObuHeader`.
    *
    * \param leb_generator `LebGenerator` to use when calculating `obu_size_`.
@@ -126,12 +214,12 @@ struct ObuHeader {
   ObuType obu_type;
   // `obu_size` is inserted automatically.
   bool obu_redundant_copy = false;
-  bool obu_trimming_status_flag = false;
-  bool obu_extension_flag = false;
+  bool type_specific_flag = false;
+  /// `obu_extension_flag` is inserted automatically.
   DecodedUleb128 num_samples_to_trim_at_end = 0;
   DecodedUleb128 num_samples_to_trim_at_start = 0;
-  DecodedUleb128 extension_header_size = 0;
-  std::vector<uint8_t> extension_header_bytes = {};
+  // `extension_header_size` is inserted automatically.
+  std::optional<std::vector<uint8_t>> extension_header_bytes;
 };
 
 }  // namespace iamf_tools

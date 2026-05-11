@@ -10,7 +10,6 @@ cc_library(
     name = "fdk_sys_lib",
     srcs = glob([
         "libSYS/src/*.cpp",
-        "libSYS/src/*.h",
     ]),
     hdrs = glob([
         "libSYS/include/*.h",
@@ -35,12 +34,12 @@ cc_library(
     name = "fdk_core_lib",
     srcs = glob([
         "libFDK/src/*.cpp",
-        "libFDK/src/*.h",
     ]),
     hdrs = glob([
         "libFDK/include/*.h",
     ]) + select({
         "@platforms//cpu:arm": ARM_LIB_FDK_HEADERS,
+        "@platforms//cpu:armv7": ARM_LIB_FDK_HEADERS,
         "@platforms//cpu:arm64": ARM_LIB_FDK_HEADERS,
         "@platforms//cpu:x86_32": X86_LIB_FDK_HEADERS,
         "@platforms//cpu:x86_64": X86_LIB_FDK_HEADERS,
@@ -50,6 +49,7 @@ cc_library(
         "libSYS/include",
     ] + select({
         "@platforms//cpu:arm": ARM_LIB_FDK_INCLUDES,
+        "@platforms//cpu:armv7": ARM_LIB_FDK_INCLUDES,
         "@platforms//cpu:arm64": ARM_LIB_FDK_INCLUDES,
         "//conditions:default": [],
     }),
@@ -221,7 +221,6 @@ cc_library(
     name = "arith_coding_lib",
     srcs = glob([
         "libArithCoding/src/*.cpp",
-        "libArithCoding/src/*.h",
     ]),
     hdrs = glob([
         "libArithCoding/include/*.h",
@@ -254,6 +253,7 @@ cc_library(
         "libAACdec/include/*.h",
     ]) + select({
         "@platforms//cpu:arm": ARM_LIB_AAC_DEC_HEADERS,
+        "@platforms//cpu:armv7": ARM_LIB_AAC_DEC_HEADERS,
         "@platforms//cpu:arm64": ARM_LIB_AAC_DEC_HEADERS,
         "//conditions:default": [],
     }),
@@ -275,6 +275,7 @@ cc_library(
         "libSBRdec/include",
     ] + select({
         "@platforms//cpu:arm": ARM_LIB_AAC_DEC_INCLUDES,
+        "@platforms//cpu:armv7": ARM_LIB_AAC_DEC_INCLUDES,
         "@platforms//cpu:arm64": ARM_LIB_AAC_DEC_INCLUDES,
         "//conditions:default": [],
     }),

@@ -20,7 +20,6 @@
 #include <variant>
 #include <vector>
 
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
@@ -152,7 +151,7 @@ TEST_P(CodecConfigLpcmTestForSampleRate, TestCodecConfigLpcm) {
     ASSERT_THAT(obu, IsOk());
 
     WriteBitBuffer unused_wb(0);
-    EXPECT_EQ(obu->ValidateAndWriteObu(unused_wb).ok(), expect_ok);
+    EXPECT_THAT(obu->ValidateAndWriteObu(unused_wb), IsOk());
 
     // Validate the functions to get the sample rate return the expected
     // value.
@@ -299,8 +298,6 @@ TEST_F(CodecConfigLpcmTest, CreateFailsWithGetIllegalSampleSize) {
 TEST_F(CodecConfigLpcmTest, Default) { InitAndTestWrite(); }
 
 TEST_F(CodecConfigLpcmTest, ExtensionHeader) {
-  header_.obu_extension_flag = true;
-  header_.extension_header_size = 5;
   header_.extension_header_bytes = {'e', 'x', 't', 'r', 'a'};
 
   expected_header_ = {kObuIaCodecConfig << 3 | kObuExtensionFlagBitMask,
@@ -855,7 +852,7 @@ TEST(CreateFromBuffer, ValidFlacDecoderConfig) {
       (0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           FlacStreamInfoStrictConstraints::kNumberOfChannels << 1,
-      7 << 4 |
+      15 << 4 |
           // `total_samples_in_stream` (36 bits).
           0,
       0x00, 0x00, 0x00, 100,
@@ -895,7 +892,7 @@ TEST(CreateFromBuffer, ValidFlacDecoderConfig) {
   EXPECT_EQ(stream_info.sample_rate, 48000);
   EXPECT_EQ(stream_info.number_of_channels,
             FlacStreamInfoStrictConstraints::kNumberOfChannels);
-  EXPECT_EQ(stream_info.bits_per_sample, 7);
+  EXPECT_EQ(stream_info.bits_per_sample, 15);
   EXPECT_EQ(stream_info.total_samples_in_stream, 100);
   EXPECT_EQ(stream_info.md5_signature,
             FlacStreamInfoLooseConstraints::kMd5Signature);

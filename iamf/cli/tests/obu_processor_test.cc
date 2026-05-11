@@ -31,24 +31,21 @@
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
-#include "iamf/cli/descriptor_obu_parser.h"
-#include "iamf/cli/global_timing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/parameter_block_with_data.h"
-#include "iamf/cli/parameters_manager.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/cli/user_metadata_builder/iamf_input_layout.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/utils/numeric_utils.h"
-#include "iamf/obu/arbitrary_obu.h"
+#include "iamf/obu/audio_element.h"
 #include "iamf/obu/audio_frame.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
 #include "iamf/obu/mix_gain_parameter_data.h"
 #include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definition_variant.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/temporal_delimiter.h"
 #include "iamf/obu/types.h"
@@ -59,6 +56,7 @@ namespace {
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
 using ::testing::AllOf;
+using ::testing::Contains;
 using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::Eq;
@@ -67,12 +65,14 @@ using ::testing::IsNull;
 using ::testing::Key;
 using ::testing::Not;
 using ::testing::NotNull;
-using ::testing::Pointee;
 using ::testing::Pointwise;
 using ::testing::SizeIs;
 using ::testing::UnorderedElementsAre;
 
 using absl::MakeConstSpan;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 constexpr DecodedUleb128 kFirstCodecConfigId = 1;
 constexpr DecodedUleb128 kSecondCodecConfigId = 2;
@@ -115,8 +115,8 @@ auto HasShape(size_t num_channels, size_t num_time_ticks) {
 std::vector<uint8_t> AddSequenceHeaderAndSerializeObusExpectOk(
     const std::list<const ObuBase*>& input_ia_sequence_without_header) {
   const IASequenceHeaderObu ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<const ObuBase*> input_ia_sequence(input_ia_sequence_without_header);
   input_ia_sequence.push_front(&ia_sequence_header);
   return SerializeObusExpectOk(input_ia_sequence);
@@ -139,7 +139,7 @@ TEST(Create, FailsWithEmptyBitstream) {
 }
 
 TEST(Create, CollectsCodecConfigsBeforeATemporalUnit) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   AddOpusCodecConfigWithId(kSecondCodecConfigId, input_codec_configs);
   AudioFrameObu input_audio_frame(
@@ -158,17 +158,17 @@ TEST(Create, CollectsCodecConfigsBeforeATemporalUnit) {
                            read_bit_buffer.get(), insufficient_data);
 
   ASSERT_THAT(obu_processor, NotNull());
-  EXPECT_THAT(obu_processor->codec_config_obus_,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId),
-                                           Key(kSecondCodecConfigId))));
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(),
+              UnorderedElementsAre(Key(kFirstCodecConfigId),
+                                   Key(kSecondCodecConfigId)));
   // `insufficient_data` is false because we have successfully read all
   // provided descriptor obus. The presence of a temporal unit OBU indicates
   // the end of the descriptor OBUs.
   EXPECT_FALSE(insufficient_data);
 }
 
-TEST(Create, IgnoresImplausibleCodecConfigObus) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+TEST(Create, IgnoresImplausibleCodecConfigsById) {
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   std::vector<uint8_t> bitstream = AddSequenceHeaderAndSerializeObusExpectOk(
       {&input_codec_configs.at(kFirstCodecConfigId)});
@@ -195,14 +195,14 @@ TEST(Create, IgnoresImplausibleCodecConfigObus) {
   ASSERT_THAT(obu_processor, NotNull());
 
   // We only find the valid Codec Config OBU, with no sign of the tiny one.
-  EXPECT_THAT(obu_processor->codec_config_obus_,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId))));
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(),
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
   // The buffer advanced past the tiny Codec Config OBU.
   EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
 }
 
 TEST(Create, CollectsCodecConfigsAtEndOfBitstream) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   AddOpusCodecConfigWithId(kSecondCodecConfigId, input_codec_configs);
   const auto two_codec_configs_at_end_of_bitstream =
@@ -221,14 +221,14 @@ TEST(Create, CollectsCodecConfigsAtEndOfBitstream) {
   // `is_exhaustive_and_exact` is true so it could not be a more-data situation.
   EXPECT_FALSE(insufficient_data);
 
-  EXPECT_THAT(obu_processor->codec_config_obus_,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId),
-                                           Key(kSecondCodecConfigId))));
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(),
+              UnorderedElementsAre(Key(kFirstCodecConfigId),
+                                   Key(kSecondCodecConfigId)));
 }
 
 TEST(Create,
      DoesNotCollectCodecConfigsAtEndOfBitstreamWithoutIsExhaustiveAndExact) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   AddOpusCodecConfigWithId(kSecondCodecConfigId, input_codec_configs);
   const auto two_codec_configs_at_end_of_bitstream =
@@ -263,18 +263,18 @@ TEST(Create, CollectsIaSequenceHeaderWithoutOtherObus) {
                            read_bit_buffer.get(), insufficient_data);
 
   ASSERT_THAT(obu_processor, NotNull());
-  EXPECT_EQ(obu_processor->ia_sequence_header_.GetPrimaryProfile(),
+  EXPECT_EQ(obu_processor->GetIaSequenceHeaderView().GetPrimaryProfile(),
             ProfileVersion::kIamfSimpleProfile);
-  EXPECT_EQ(obu_processor->ia_sequence_header_.GetAdditionalProfile(),
+  EXPECT_EQ(obu_processor->GetIaSequenceHeaderView().GetAdditionalProfile(),
             ProfileVersion::kIamfBaseProfile);
   EXPECT_FALSE(insufficient_data);
 }
 
 TEST(Create, DescriptorObusMustStartWithIaSequenceHeader) {
   const IASequenceHeaderObu input_ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
 
   // Descriptor OBUs must start with IA Sequence Header.
@@ -310,8 +310,8 @@ TEST(Create, DescriptorObusMustStartWithIaSequenceHeader) {
 
 TEST(Create, SucceedsWithSuccessiveRedundantSequenceHeaders) {
   const IASequenceHeaderObu input_redundant_ia_sequence_header(
-      ObuHeader{.obu_redundant_copy = true}, IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader{.obu_redundant_copy = true}, ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const auto bitstream = AddSequenceHeaderAndSerializeObusExpectOk(
       {&input_redundant_ia_sequence_header});
 
@@ -328,8 +328,8 @@ TEST(Create, SucceedsWithSuccessiveRedundantSequenceHeaders) {
 
 TEST(Create, ConsumesUpToNextNonRedundantSequenceHeader) {
   const IASequenceHeaderObu input_non_redundant_ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   auto buffer =
       SerializeObusExpectOk({&input_non_redundant_ia_sequence_header});
   const int64_t first_ia_sequence_size = buffer.size();
@@ -356,7 +356,7 @@ TEST(Create, ConsumesUpToNextNonRedundantSequenceHeader) {
 }
 
 TEST(Create, CollectsIaSequenceHeaderWithCodecConfigs) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   const DecodedUleb128 kFirstCodecConfigId = 123;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
   const DecodedUleb128 kSecondCodecConfigId = 124;
@@ -375,24 +375,23 @@ TEST(Create, CollectsIaSequenceHeaderWithCodecConfigs) {
 
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
-  EXPECT_EQ(obu_processor->ia_sequence_header_.GetPrimaryProfile(),
+  EXPECT_EQ(obu_processor->GetIaSequenceHeaderView().GetPrimaryProfile(),
             ProfileVersion::kIamfSimpleProfile);
-  EXPECT_THAT(obu_processor->codec_config_obus_,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId),
-                                           Key(kSecondCodecConfigId))));
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(),
+              UnorderedElementsAre(Key(kFirstCodecConfigId),
+                                   Key(kSecondCodecConfigId)));
 }
 
 // Returns a bitstream with all the descriptor obus for a zeroth order
 // ambisonics stream.
 std::vector<uint8_t> InitAllDescriptorsForZerothOrderAmbisonics() {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, input_codec_configs);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
       input_codec_configs, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -417,14 +416,16 @@ TEST(Create, SucceedsWithoutTemporalUnitFollowing) {
 
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
-  EXPECT_EQ(obu_processor->ia_sequence_header_.GetPrimaryProfile(),
+  EXPECT_EQ(obu_processor->GetIaSequenceHeaderView().GetPrimaryProfile(),
             ProfileVersion::kIamfSimpleProfile);
-  EXPECT_THAT(obu_processor->codec_config_obus_,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId))));
-  EXPECT_THAT(obu_processor->audio_elements_,
-              Pointee(UnorderedElementsAre(Key(kFirstAudioElementId))));
-  EXPECT_EQ(obu_processor->mix_presentations_.size(), 1);
-  EXPECT_EQ(obu_processor->mix_presentations_.front().GetMixPresentationId(),
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(),
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
+  EXPECT_THAT(obu_processor->GetAudioElementsView(),
+              UnorderedElementsAre(Key(kFirstAudioElementId)));
+  EXPECT_THAT(obu_processor->GetMixPresentationObusView(), SizeIs(1));
+  EXPECT_EQ(obu_processor->GetMixPresentationObusView()
+                .front()
+                .GetMixPresentationId(),
             kFirstMixPresentationId);
 }
 
@@ -497,14 +498,16 @@ TEST(Create, SucceedsWithTemporalUnitFollowing) {
 
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
-  EXPECT_EQ(obu_processor->ia_sequence_header_.GetPrimaryProfile(),
+  EXPECT_EQ(obu_processor->GetIaSequenceHeaderView().GetPrimaryProfile(),
             ProfileVersion::kIamfSimpleProfile);
-  EXPECT_THAT(obu_processor->codec_config_obus_,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId))));
-  EXPECT_THAT(obu_processor->audio_elements_,
-              Pointee(UnorderedElementsAre(Key(kFirstAudioElementId))));
-  EXPECT_EQ(obu_processor->mix_presentations_.size(), 1);
-  EXPECT_EQ(obu_processor->mix_presentations_.front().GetMixPresentationId(),
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(),
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
+  EXPECT_THAT(obu_processor->GetAudioElementsView(),
+              UnorderedElementsAre(Key(kFirstAudioElementId)));
+  EXPECT_THAT(obu_processor->GetMixPresentationObusView(), SizeIs(1));
+  EXPECT_EQ(obu_processor->GetMixPresentationObusView()
+                .front()
+                .GetMixPresentationId(),
             kFirstMixPresentationId);
 
   // Expect the reader position to be right next to the end of the descriptors.
@@ -561,763 +564,6 @@ TEST(Create, RejectsDescriptorObusWithPartialHeaderFollowing) {
   // We've received a valid bitstream so far but not complete.
   EXPECT_TRUE(insufficient_data);
   // Expect the reader position to be unchanged since we returned an error.
-  EXPECT_EQ(read_bit_buffer->Tell(), start_position);
-}
-
-TEST(ProcessTemporalUnitObus, OkAndProducesNoObusIfEmpty) {
-  const auto empty_temporal_unit = SerializeObusExpectOk({});
-  auto empty_read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(empty_temporal_unit));
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigs =
-      {};
-  const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      kNoAudioElementsWithData = {};
-  auto global_timing_module =
-      GlobalTimingModule::Create(kNoAudioElementsWithData,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {};
-  auto parameters_manager = ParametersManager::Create(kNoAudioElementsWithData);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(
-      ObuProcessor::ProcessTemporalUnitObu(
-          kNoAudioElementsWithData, kNoCodecConfigs,
-          substream_id_to_audio_element, param_definitions,
-          **parameters_manager, *empty_read_bit_buffer, *global_timing_module,
-          audio_frame_with_data, parameter_block_with_data, temporal_delimiter,
-          continue_processing),
-      IsOk());
-
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_FALSE(continue_processing);
-}
-
-TEST(ProcessTemporalUnitObus, ConsumesAllTemporalUnits) {
-  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
-                                /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8});
-
-  const auto one_temporal_unit = SerializeObusExpectOk({&audio_frame_obu});
-
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId,
-           &audio_elements_with_data.at(kFirstAudioElementId)}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(one_temporal_unit));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_TRUE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-
-  // Reaching the end of the stream.
-  EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
-}
-
-TEST(ProcessTemporalUnitObus, ReadsAllTemporalUnitsBeforeNewIaSequence) {
-  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
-                                /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8});
-  const IASequenceHeaderObu non_redundant_ia_sequence_header(
-      ObuHeader{.obu_redundant_copy = false}, IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-
-  const auto one_temporal_unit_before_non_redundant_descriptor_obu =
-      SerializeObusExpectOk(
-          {&audio_frame_obu, &non_redundant_ia_sequence_header});
-
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId,
-           &audio_elements_with_data.at(kFirstAudioElementId)}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer =
-      MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(
-          one_temporal_unit_before_non_redundant_descriptor_obu));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_TRUE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  // Process again, this time a new IA sequence is encountred, empty OBUs
-  // are returned, and `continue_processing` is set to false.
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_FALSE(continue_processing);
-
-  // NOT reaching the end of the stream because we haven't consumed the
-  // next IA sequence header.
-  EXPECT_TRUE(read_bit_buffer->IsDataAvailable());
-}
-
-TEST(ProcessTemporalUnitObus,
-     ConsumesAllTemporalUnitsAndRedundantDescriptorObus) {
-  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
-                                /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8});
-  const IASequenceHeaderObu redundant_ia_sequence_header(
-      ObuHeader{.obu_redundant_copy = true}, IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  auto& redundant_codec_config = codec_config_obus.at(kFirstCodecConfigId);
-  redundant_codec_config.header_.obu_redundant_copy = true;
-
-  const auto one_temporal_unit_before_redundant_descriptor_obu =
-      SerializeObusExpectOk({&audio_frame_obu, &redundant_ia_sequence_header,
-                             &redundant_codec_config});
-
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId,
-           &audio_elements_with_data.at(kFirstAudioElementId)}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(one_temporal_unit_before_redundant_descriptor_obu));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_TRUE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  // Process again, this time the redundant IA sequence header is read and
-  // outputs are empty.
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  // Process again, this time the redundant Codec Config is read and outputs
-  // are empty.
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-
-  // Reaching the end of the stream.
-  EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
-}
-
-TEST(ProcessTemporalUnitObus,
-     FailsOnNonRedundantAndNonIaSequenceHeaderDescriptorObu) {
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  auto& non_redundant_codec_config = codec_config_obus.at(kFirstCodecConfigId);
-  non_redundant_codec_config.header_.obu_redundant_copy = false;
-
-  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
-                                /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8});
-
-  const auto temporal_unit_with_non_redundant_codec_config_obu =
-      SerializeObusExpectOk({&audio_frame_obu, &non_redundant_codec_config});
-
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId,
-           &audio_elements_with_data.at(kFirstAudioElementId)}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(temporal_unit_with_non_redundant_codec_config_obu));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_TRUE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  // Process again, this time the non-redundant Codec Config OBU is read and
-  // the function fails.
-  EXPECT_FALSE(ObuProcessor::ProcessTemporalUnitObu(
-                   audio_elements_with_data, codec_config_obus,
-                   substream_id_to_audio_element, param_definitions,
-                   **parameters_manager, *read_bit_buffer,
-                   *global_timing_module, audio_frame_with_data,
-                   parameter_block_with_data, temporal_delimiter,
-                   continue_processing)
-                   .ok());
-}
-
-TEST(ProcessTemporalUnitObus, ConsumesAllTemporalUnitsAndReservedObus) {
-  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
-                                /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8});
-  ArbitraryObu reserved_obu_before_audio_frame(
-      kObuIaReserved25, ObuHeader(), /*payload=*/{0, 99},
-      ArbitraryObu::kInsertionHookAfterDescriptors);
-  ArbitraryObu reserved_obu_after_audio_frame(
-      kObuIaReserved29, ObuHeader{.obu_redundant_copy = true},
-      /*payload=*/{0, 99}, ArbitraryObu::kInsertionHookAfterDescriptors);
-
-  const auto temporal_unit_with_reserved_obus =
-      SerializeObusExpectOk({&reserved_obu_before_audio_frame, &audio_frame_obu,
-                             &reserved_obu_after_audio_frame});
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId,
-           &audio_elements_with_data.at(kFirstAudioElementId)}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(temporal_unit_with_reserved_obus));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-
-  // First call: reading and discarding the reserved OBU.
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  // Second call: reading the Audio Frame OBU.
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_TRUE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  // Third call: reading and discarding the reserved OBU.
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  // Reaching the end of the stream.
-  EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
-}
-
-TEST(ProcessTemporalUnitObusTest, ProcessMultipleAudioSubstreams) {
-  std::vector<AudioFrameObu> audio_frame_obus;
-  audio_frame_obus.push_back(AudioFrameObu(
-      ObuHeader(), kFirstSubstreamId, /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8}));
-  audio_frame_obus.push_back(
-      AudioFrameObu(ObuHeader(), kSecondSubstreamId,
-                    /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}));
-  audio_frame_obus.push_back(
-      AudioFrameObu(ObuHeader(), kImplicitSubstreamId,
-                    /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8, 9}));
-  const auto multiple_audio_substreams = SerializeObusExpectOk(
-      {&audio_frame_obus[0], &audio_frame_obus[1], &audio_frame_obus[2]});
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId,
-      {kFirstSubstreamId, kSecondSubstreamId, kImplicitSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-  const auto* first_audio_element =
-      &audio_elements_with_data.at(kFirstAudioElementId);
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId, first_audio_element},
-          {kSecondSubstreamId, first_audio_element},
-          {kImplicitSubstreamId, first_audio_element}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(multiple_audio_substreams));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-
-  // Call three times, each outputing an audio frame.
-  for (int i = 0; i < 3; i++) {
-    EXPECT_THAT(
-        ObuProcessor::ProcessTemporalUnitObu(
-            audio_elements_with_data, codec_config_obus,
-            substream_id_to_audio_element, param_definitions,
-            **parameters_manager, *read_bit_buffer, *global_timing_module,
-            audio_frame_with_data, parameter_block_with_data,
-            temporal_delimiter, continue_processing),
-        IsOk());
-    EXPECT_TRUE(audio_frame_with_data.has_value());
-    EXPECT_FALSE(parameter_block_with_data.has_value());
-    EXPECT_FALSE(temporal_delimiter.has_value());
-    EXPECT_TRUE(continue_processing);
-  }
-}
-
-TEST(ProcessTemporalUnitObusTest, ProcessesSubstreamWithMultipleFrames) {
-  std::vector<AudioFrameObu> audio_frame_obus;
-  audio_frame_obus.push_back(AudioFrameObu(
-      ObuHeader(), kFirstSubstreamId, /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8}));
-  audio_frame_obus.push_back(
-      AudioFrameObu(ObuHeader(), kFirstSubstreamId,
-                    /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}));
-  const auto audio_substream_with_two_frames =
-      SerializeObusExpectOk({&audio_frame_obus[0], &audio_frame_obus[1]});
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-  const auto* first_audio_element =
-      &audio_elements_with_data.at(kFirstAudioElementId);
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId, first_audio_element}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(audio_substream_with_two_frames));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-
-  // Call two times, each outputing an audio frame.
-  for (int i = 0; i < 2; i++) {
-    EXPECT_THAT(
-        ObuProcessor::ProcessTemporalUnitObu(
-            audio_elements_with_data, codec_config_obus,
-            substream_id_to_audio_element, param_definitions,
-            **parameters_manager, *read_bit_buffer, *global_timing_module,
-            audio_frame_with_data, parameter_block_with_data,
-            temporal_delimiter, continue_processing),
-        IsOk());
-    EXPECT_TRUE(audio_frame_with_data.has_value());
-    EXPECT_FALSE(parameter_block_with_data.has_value());
-    EXPECT_FALSE(temporal_delimiter.has_value());
-    EXPECT_TRUE(continue_processing);
-  }
-}
-
-TEST(ProcessTemporalUnitObusTest, ProcessesTemporalDelimiterObu) {
-  auto temporal_delimiter_obu = TemporalDelimiterObu(ObuHeader());
-  std::vector<AudioFrameObu> audio_frame_obus;
-  audio_frame_obus.push_back(
-      AudioFrameObu(ObuHeader(), kFirstSubstreamId,
-                    /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8}));
-  audio_frame_obus.push_back(
-      AudioFrameObu(ObuHeader(), kFirstSubstreamId,
-                    /*audio_frame=*/{2, 3, 4, 5, 6, 7, 8}));
-
-  const auto two_temporal_units_with_delimiter_obu =
-      SerializeObusExpectOk({&temporal_delimiter_obu, &audio_frame_obus[0],
-                             &temporal_delimiter_obu, &audio_frame_obus[1]});
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-  const auto* first_audio_element =
-      &audio_elements_with_data.at(kFirstAudioElementId);
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId, first_audio_element}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(two_temporal_units_with_delimiter_obu));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-
-  // Call four times, outputting two audio frames and two temporal delimiters.
-  const std::vector<bool> expecting_audio_frame = {false, true, false, true};
-  const std::vector<bool> expecting_temporal_delimiter = {true, false, true,
-                                                          false};
-  for (int i = 0; i < 4; i++) {
-    EXPECT_THAT(
-        ObuProcessor::ProcessTemporalUnitObu(
-            audio_elements_with_data, codec_config_obus,
-            substream_id_to_audio_element, param_definitions,
-            **parameters_manager, *read_bit_buffer, *global_timing_module,
-            audio_frame_with_data, parameter_block_with_data,
-            temporal_delimiter, continue_processing),
-        IsOk());
-    EXPECT_EQ(audio_frame_with_data.has_value(), expecting_audio_frame[i]);
-    EXPECT_FALSE(parameter_block_with_data.has_value());
-    EXPECT_EQ(temporal_delimiter.has_value(), expecting_temporal_delimiter[i]);
-    EXPECT_TRUE(continue_processing);
-  }
-}
-
-TEST(ProcessTemporalUnitObusTest,
-     FillsMetadataAndTimestampsForParameterBlocks) {
-  constexpr DecodedUleb128 kParameterBlockId = 1;
-  constexpr DecodedUleb128 kParameterBlockDuration = 10;
-  // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-
-  // Param definition.
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterBlockId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ = 0;
-  param_definition.duration_ = kParameterBlockDuration;
-  param_definition.constant_subblock_duration_ = kParameterBlockDuration;
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  param_definitions.emplace(kParameterBlockId, param_definition);
-  auto parameter_block =
-      ParameterBlockObu::CreateMode0(ObuHeader(), param_definition);
-  ASSERT_THAT(parameter_block, NotNull());
-  parameter_block->subblocks_[0].param_data =
-      std::make_unique<MixGainParameterData>(
-          MixGainParameterData::kAnimateStep,
-          AnimationStepInt16{.start_point_value = 99});
-
-  // Initialize the sequence with a single parameter block.
-  const auto one_parameter_block_obu =
-      SerializeObusExpectOk({parameter_block.get()});
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data, param_definitions);
-  ASSERT_THAT(global_timing_module, NotNull());
-  const auto* first_audio_element =
-      &audio_elements_with_data.at(kFirstAudioElementId);
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId, first_audio_element}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(one_parameter_block_obu));
-
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_TRUE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_TRUE(continue_processing);
-
-  const InternalTimestamp kObuRelativeTime = 0;
-  float unused_mix_gain;
-  EXPECT_THAT(parameter_block_with_data->obu->GetLinearMixGain(kObuRelativeTime,
-                                                               unused_mix_gain),
-              IsOk());
-  EXPECT_EQ(parameter_block_with_data->start_timestamp, 0);
-  EXPECT_EQ(parameter_block_with_data->end_timestamp, kParameterBlockDuration);
-}
-
-TEST(ProcessTemporalUnitObus,
-     ConsumesAllTemporalUnitsWithAnIncompleteHeaderAtEnd) {
-  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
-                                kArbitraryAudioFrame);
-
-  auto one_temporal_unit = SerializeObusExpectOk({&audio_frame_obu});
-
-  // Set up inputs with descriptors, one audio frame, and one incomplete header.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId,
-           &audio_elements_with_data.at(kFirstAudioElementId)}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  // Add a single byte to the end of the temporal unit to represent an
-  // incomplete header (A header requires at least 2 bytes).
-  one_temporal_unit.push_back(0);
-  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      MakeConstSpan(one_temporal_unit));
-
-  // Confirm that the first temporal unit is processed successfully.
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_TRUE(audio_frame_with_data.has_value());
-
-  // Confirm that the second temporal unit it is incomplete.
-  auto start_position = read_bit_buffer->Tell();
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_FALSE(continue_processing);
-  EXPECT_EQ(read_bit_buffer->Tell(), start_position);
-}
-
-TEST(ProcessTemporalUnitObus,
-     ConsumesAllTemporalUnitsWithAnIncompleteObuAtEnd) {
-  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
-                                kArbitraryAudioFrame);
-
-  auto ia_sequence = SerializeObusExpectOk({&audio_frame_obu});
-
-  // Set up inputs with descriptors, one audio frame, and one incomplete obu
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
-      codec_config_obus, audio_elements_with_data);
-  auto global_timing_module =
-      GlobalTimingModule::Create(audio_elements_with_data,
-                                 /*param_definitions=*/{});
-  ASSERT_THAT(global_timing_module, NotNull());
-
-  const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>
-      substream_id_to_audio_element = {
-          {kFirstSubstreamId,
-           &audio_elements_with_data.at(kFirstAudioElementId)}};
-  auto parameters_manager = ParametersManager::Create(audio_elements_with_data);
-  ASSERT_THAT(parameters_manager, IsOkAndHolds(NotNull()));
-  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
-  std::vector<uint8_t> extra_audio_frame_obu_header_bytes = {
-      kObuIaAudioFrameId0 << kObuTypeBitShift,
-      // `obu_size`. -> Non-zero size, but we have no bytes following.
-      0x7f};
-  ia_sequence.insert(ia_sequence.end(),
-                     extra_audio_frame_obu_header_bytes.begin(),
-                     extra_audio_frame_obu_header_bytes.end());
-  auto read_bit_buffer =
-      MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(ia_sequence));
-
-  // Confirm that the first temporal unit is processed successfully.
-  bool continue_processing = true;
-  std::optional<AudioFrameWithData> audio_frame_with_data;
-  std::optional<ParameterBlockWithData> parameter_block_with_data;
-  std::optional<TemporalDelimiterObu> temporal_delimiter;
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_TRUE(audio_frame_with_data.has_value());
-
-  // Confirm that the second temporal unit it is incomplete.
-  auto start_position = read_bit_buffer->Tell();
-  EXPECT_THAT(ObuProcessor::ProcessTemporalUnitObu(
-                  audio_elements_with_data, codec_config_obus,
-                  substream_id_to_audio_element, param_definitions,
-                  **parameters_manager, *read_bit_buffer, *global_timing_module,
-                  audio_frame_with_data, parameter_block_with_data,
-                  temporal_delimiter, continue_processing),
-              IsOk());
-  EXPECT_FALSE(audio_frame_with_data.has_value());
-  EXPECT_FALSE(parameter_block_with_data.has_value());
-  EXPECT_FALSE(temporal_delimiter.has_value());
-  EXPECT_FALSE(continue_processing);
   EXPECT_EQ(read_bit_buffer->Tell(), start_position);
 }
 
@@ -1464,7 +710,72 @@ TEST(ProcessTemporalUnit, SkipsStrayParameterBlocks) {
   // ignored.
   EXPECT_FALSE(continue_processing);
   EXPECT_TRUE(output_temporal_unit->output_parameter_blocks.empty());
-  EXPECT_EQ(output_temporal_unit->output_audio_frames.size(), 1);
+  EXPECT_THAT(output_temporal_unit->output_audio_frames, SizeIs(1));
+}
+
+TEST(ProcessTemporalUnit, SkipsStrayAudioFrames) {
+  // Configure an IA Sequence with two mixes. One of them uses a future audio
+  // element and the audio frames associated will be dropped.
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_configs);
+  auto audio_element = AudioElementObu::CreateForMonoAmbisonics(
+      ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kFirstCodecConfigId,
+      {kFirstSubstreamId}, /*channel_mapping=*/{0});
+  ASSERT_THAT(audio_element, IsOk());
+  auto stray_audio_element = AudioElementObu::CreateForExtension(
+      ObuHeader(), kSecondAudioElementId,
+      AudioElementObu::kAudioElementEndReserved, /*reserved=*/0,
+      kFirstCodecConfigId,
+      /*audio_substream_ids=*/{kSecondSubstreamId},
+      /*audio_element_config_bytes=*/{});
+  ASSERT_THAT(stray_audio_element, IsOk());
+  MixPresentationObus mix_presentation_obus;
+  AddMixPresentationObuWithAudioElementIds(
+      kFirstMixPresentationId, {kFirstAudioElementId},
+      kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
+  const auto* first_mix_presentation_obu = &mix_presentation_obus.back();
+  AddMixPresentationObuWithAudioElementIds(
+      kSecondMixPresentationId, {kSecondAudioElementId},
+      kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
+  const auto* second_mix_presentation_obu = &mix_presentation_obus.back();
+  AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
+                                kArbitraryAudioFrame);
+  // This audio frame is stray because it is associated with a future audio
+  // element.
+  AudioFrameObu stray_audio_frame_obu(ObuHeader(), kSecondSubstreamId,
+                                      kArbitraryAudioFrame);
+  const std::vector<uint8_t> bitstream =
+      AddSequenceHeaderAndSerializeObusExpectOk(
+          {&codec_configs.at(kFirstCodecConfigId), &*audio_element,
+           &*stray_audio_element, first_mix_presentation_obu,
+           second_mix_presentation_obu, &audio_frame_obu,
+           &stray_audio_frame_obu});
+  auto read_bit_buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(bitstream));
+  bool insufficient_data;
+  auto obu_processor =
+      ObuProcessor::Create(/*is_exhaustive_and_exact=*/false,
+                           read_bit_buffer.get(), insufficient_data);
+  ASSERT_THAT(obu_processor, NotNull());
+  ASSERT_FALSE(insufficient_data);
+
+  // Call `ProcessTemporalUnit()` with `eos_is_end_of_sequence` set to true.
+  // This means that we can assume that the end of the stream implies the end of
+  // the temporal unit.
+  std::optional<OutputTemporalUnit> output_temporal_unit;
+  bool continue_processing = true;
+  EXPECT_THAT(obu_processor->ProcessTemporalUnit(
+                  /*eos_is_end_of_sequence=*/true, output_temporal_unit,
+                  continue_processing),
+              IsOk());
+
+  // The temporal unit is consumed, but the stray audio frame is gracefully
+  // ignored.
+  ASSERT_TRUE(output_temporal_unit.has_value());
+  EXPECT_THAT(output_temporal_unit->output_audio_frames, SizeIs(1));
+  EXPECT_EQ(
+      output_temporal_unit->output_audio_frames.front().obu.GetSubstreamId(),
+      kFirstSubstreamId);
 }
 
 TEST(ProcessTemporalUnit, DoesNotConsumeOneAudioFrameAsTemporalUnit) {
@@ -1850,35 +1161,34 @@ TEST(CollectObusFromIaSequence, ConsumesIaSequenceAndCollectsAllObus) {
                    temporal_unit_obus.end());
   const int64_t ia_sequence_size = bitstream.size();
 
-  DescriptorObuParser::ParsedDescriptorObus descriptor_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  std::list<ParameterBlockWithData> parameter_blocks;
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(bitstream));
-  EXPECT_THAT(CollectObusFromIaSequence(*read_bit_buffer, descriptor_obus,
-                                        audio_frames, parameter_blocks),
-              IsOk());
+  const auto collected_obus = CollectObusFromIaSequence(*read_bit_buffer);
+  ASSERT_THAT(collected_obus, IsOk());
   EXPECT_EQ(read_bit_buffer->Tell(), ia_sequence_size * 8);
+  ASSERT_THAT(collected_obus->obu_processor, NotNull());
+  const auto& obu_processor = *collected_obus->obu_processor;
 
   // Reaching the end of the stream.
   EXPECT_FALSE(read_bit_buffer->IsDataAvailable());
-  EXPECT_THAT(descriptor_obus.codec_config_obus,
-              Pointee(UnorderedElementsAre(Key(kFirstCodecConfigId))));
-  EXPECT_THAT(descriptor_obus.audio_elements,
-              Pointee(UnorderedElementsAre(Key(kFirstAudioElementId))));
-  EXPECT_FALSE(descriptor_obus.mix_presentation_obus.empty());
+  EXPECT_THAT(obu_processor.GetCodecConfigsByIdView(),
+              UnorderedElementsAre(Key(kFirstCodecConfigId)));
+  EXPECT_THAT(obu_processor.GetAudioElementsView(),
+              UnorderedElementsAre(Key(kFirstAudioElementId)));
+  EXPECT_FALSE(obu_processor.GetMixPresentationObusView().empty());
   EXPECT_EQ(
-      descriptor_obus.mix_presentation_obus.front().GetMixPresentationId(),
+      obu_processor.GetMixPresentationObusView().front().GetMixPresentationId(),
       kFirstMixPresentationId);
-  EXPECT_FALSE(audio_frames.empty());
-  EXPECT_EQ(audio_frames.front().obu.GetSubstreamId(), kFirstSubstreamId);
-  EXPECT_TRUE(parameter_blocks.empty());
+  EXPECT_FALSE(collected_obus->audio_frames.empty());
+  EXPECT_EQ(collected_obus->audio_frames.front().obu.GetSubstreamId(),
+            kFirstSubstreamId);
+  EXPECT_TRUE(collected_obus->parameter_blocks.empty());
 }
 
 TEST(CollectObusFromIaSequence, ConsumesTrivialIaSequence) {
   const IASequenceHeaderObu input_non_redundant_ia_sequence_header(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const auto trivial_ia_sequence =
       SerializeObusExpectOk({&input_non_redundant_ia_sequence_header});
   auto non_trivial_ia_sequence = InitAllDescriptorsForZerothOrderAmbisonics();
@@ -1896,28 +1206,26 @@ TEST(CollectObusFromIaSequence, ConsumesTrivialIaSequence) {
                           non_trivial_ia_sequence.end());
   const int64_t two_ia_sequences_size = two_ia_sequences.size();
 
-  DescriptorObuParser::ParsedDescriptorObus descriptor_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  std::list<ParameterBlockWithData> parameter_blocks;
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(two_ia_sequences));
-  EXPECT_THAT(CollectObusFromIaSequence(*read_bit_buffer, descriptor_obus,
-                                        audio_frames, parameter_blocks),
-              IsOk());
+  const auto collected_obus = CollectObusFromIaSequence(*read_bit_buffer);
+  ASSERT_THAT(collected_obus, IsOk());
   EXPECT_EQ(read_bit_buffer->Tell(), trivial_ia_sequence_size * 8);
 
   // The first IA sequence is trivial and should be consumed.
-  EXPECT_THAT(descriptor_obus.codec_config_obus, Pointee(IsEmpty()));
-  EXPECT_THAT(descriptor_obus.audio_elements, Pointee(IsEmpty()));
-  EXPECT_THAT(descriptor_obus.mix_presentation_obus, IsEmpty());
-  EXPECT_TRUE(audio_frames.empty());
-  EXPECT_TRUE(parameter_blocks.empty());
+  ASSERT_THAT(collected_obus->obu_processor, NotNull());
+  const auto& obu_processor = *collected_obus->obu_processor;
+  EXPECT_THAT(obu_processor.GetCodecConfigsByIdView(), IsEmpty());
+  EXPECT_THAT(obu_processor.GetAudioElementsView(), IsEmpty());
+  EXPECT_THAT(obu_processor.GetMixPresentationObusView(), IsEmpty());
+  EXPECT_TRUE(collected_obus->audio_frames.empty());
+  EXPECT_TRUE(collected_obus->parameter_blocks.empty());
 
   // A second call retrieves the next IA sequence, which has an audio frame.
-  EXPECT_THAT(CollectObusFromIaSequence(*read_bit_buffer, descriptor_obus,
-                                        audio_frames, parameter_blocks),
-              IsOk());
-  EXPECT_FALSE(audio_frames.empty());
+  const auto second_set_of_collected_obus =
+      CollectObusFromIaSequence(*read_bit_buffer);
+  ASSERT_THAT(second_set_of_collected_obus, IsOk());
+  EXPECT_FALSE(second_set_of_collected_obus->audio_frames.empty());
   EXPECT_EQ(read_bit_buffer->Tell(), two_ia_sequences_size * 8);
 }
 
@@ -1930,21 +1238,17 @@ TEST(CollectObusFromIaSequence, ConsumesUpToNextIaSequence) {
                    temporal_unit_obus.end());
   const int64_t first_ia_sequence_size = bitstream.size();
   const IASequenceHeaderObu non_redundant_ia_sequence_header(
-      ObuHeader{.obu_redundant_copy = false}, IASequenceHeaderObu::kIaCode,
+      ObuHeader{.obu_redundant_copy = false},
       ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
   const auto start_of_second_ia_sequence =
       SerializeObusExpectOk({&non_redundant_ia_sequence_header});
   bitstream.insert(bitstream.end(), start_of_second_ia_sequence.begin(),
                    start_of_second_ia_sequence.end());
 
-  DescriptorObuParser::ParsedDescriptorObus descriptor_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  std::list<ParameterBlockWithData> parameter_blocks;
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(bitstream));
-  EXPECT_THAT(CollectObusFromIaSequence(*read_bit_buffer, descriptor_obus,
-                                        audio_frames, parameter_blocks),
-              IsOk());
+  const auto collected_obus = CollectObusFromIaSequence(*read_bit_buffer);
+  EXPECT_THAT(collected_obus, IsOk());
 
   // Expect the reader position to be right next to the end of the first IA
   // sequence.
@@ -1963,15 +1267,15 @@ TEST(Create, Succeeds) {
 
   EXPECT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
-  EXPECT_THAT(obu_processor->codec_config_obus_, Pointee(SizeIs(1)));
-  EXPECT_THAT(obu_processor->audio_elements_, Pointee(SizeIs(1)));
-  EXPECT_EQ(obu_processor->mix_presentations_.size(), 1);
+  EXPECT_THAT(obu_processor->GetCodecConfigsByIdView(), SizeIs(1));
+  EXPECT_THAT(obu_processor->GetAudioElementsView(), SizeIs(1));
+  EXPECT_THAT(obu_processor->GetMixPresentationObusView(), SizeIs(1));
 }
 
 TEST(Create, SucceedsForTrivialIaSequence) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   auto buffer = SerializeObusExpectOk({&kIaSequenceHeader});
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(buffer));
@@ -2001,9 +1305,9 @@ TEST(Create, FailsOnInsufficientData) {
 
 TEST(GetOutputSampleRate, ReturnsSampleRateBasedOnCodecConfigObu) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
   const auto buffer = SerializeObusExpectOk(
@@ -2021,8 +1325,8 @@ TEST(GetOutputSampleRate, ReturnsSampleRateBasedOnCodecConfigObu) {
 
 TEST(GetOutputSampleRate, FailsForTrivialIaSequence) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const auto buffer = SerializeObusExpectOk({&kIaSequenceHeader});
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(buffer));
@@ -2035,11 +1339,11 @@ TEST(GetOutputSampleRate, FailsForTrivialIaSequence) {
   EXPECT_THAT(obu_processor->GetOutputSampleRate(), Not(IsOk()));
 }
 
-TEST(GetOutputSampleRate, FailsForMultipleCodecConfigObus) {
+TEST(GetOutputSampleRate, FailsForMultipleCodecConfigsById) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddLpcmCodecConfigWithIdAndSampleRate(kSecondCodecConfigId, kSampleRate,
@@ -2060,9 +1364,9 @@ TEST(GetOutputSampleRate, FailsForMultipleCodecConfigObus) {
 
 TEST(GetOutputFrameSize, ReturnsSampleRateBasedOnCodecConfigObu) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfig(kFirstCodecConfigId, kFrameSize, kBitDepth, kSampleRate,
                      codec_config_obus);
   const auto buffer = SerializeObusExpectOk(
@@ -2080,8 +1384,8 @@ TEST(GetOutputFrameSize, ReturnsSampleRateBasedOnCodecConfigObu) {
 
 TEST(GetOutputFrameSize, FailsForTrivialIaSequence) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const auto buffer = SerializeObusExpectOk({&kIaSequenceHeader});
   auto read_bit_buffer =
       MemoryBasedReadBitBuffer::CreateFromSpan(absl::MakeConstSpan(buffer));
@@ -2094,11 +1398,11 @@ TEST(GetOutputFrameSize, FailsForTrivialIaSequence) {
   EXPECT_THAT(obu_processor->GetOutputFrameSize(), Not(IsOk()));
 }
 
-TEST(GetOutputFrameSize, FailsForMultipleCodecConfigObus) {
+TEST(GetOutputFrameSize, FailsForMultipleCodecConfigsById) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddLpcmCodecConfigWithIdAndSampleRate(kSecondCodecConfigId, kSampleRate,
@@ -2118,17 +1422,16 @@ TEST(GetOutputFrameSize, FailsForMultipleCodecConfigObus) {
 }
 
 TEST(RenderAudioFramesWithDataAndMeasureLoudness, RenderingNothingReturnsOk) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId,
       {kFirstSubstreamId, kSecondSubstreamId, kThirdSubstreamId,
        kFourthSubstreamId},
       codec_config_obus, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -2148,27 +1451,23 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness, RenderingNothingReturnsOk) {
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
-  absl::Span<const absl::Span<const InternalSampleType>>
-      output_rendered_samples;
-  EXPECT_THAT(obu_processor->RenderTemporalUnitAndMeasureLoudness(
-                  /*timestamp=*/0, empty_parameter_blocks_with_data,
-                  empty_audio_frames_with_data, output_rendered_samples),
-              IsOk());
-  EXPECT_TRUE(output_rendered_samples.empty());
+  auto rendered_samples = obu_processor->RenderTemporalUnitAndMeasureLoudness(
+      /*timestamp=*/0, empty_parameter_blocks_with_data,
+      empty_audio_frames_with_data);
+  EXPECT_THAT(rendered_samples, IsOkAndHolds(IsEmpty()));
 }
 
 TEST(RenderAudioFramesWithDataAndMeasureLoudness, RendersFoaToStereoWav) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId,
       {kFirstSubstreamId, kSecondSubstreamId, kThirdSubstreamId,
        kFourthSubstreamId},
       codec_config_obus, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -2219,28 +1518,24 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness, RendersFoaToStereoWav) {
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
-  absl::Span<const absl::Span<const InternalSampleType>>
-      output_rendered_samples;
-  EXPECT_THAT(obu_processor->RenderTemporalUnitAndMeasureLoudness(
-                  /*timestamp=*/0, kNoParameterBlocks, audio_frames_with_data,
-                  output_rendered_samples),
-              IsOk());
+  auto rendered_samples = obu_processor->RenderTemporalUnitAndMeasureLoudness(
+      /*timestamp=*/0, kNoParameterBlocks, audio_frames_with_data);
   constexpr int kExpectedNumSamplesPerFrame = 1;
-  EXPECT_THAT(output_rendered_samples,
-              HasShape(kTwoChannels, kExpectedNumSamplesPerFrame));
+  EXPECT_THAT(
+      rendered_samples,
+      IsOkAndHolds(HasShape(kTwoChannels, kExpectedNumSamplesPerFrame)));
 }
 
 TEST(RenderAudioFramesWithDataAndMeasureLoudness,
      SupportsMixGainParameterBlocks) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId, {kFirstSubstreamId},
       codec_config_obus, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -2259,10 +1554,9 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
   std::list<ParameterBlockWithData> parameter_blocks_with_data = {};
   constexpr DecodedUleb128 kDuration = 1;
   constexpr DecodedUleb128 kConstantSubblockDuration = 1;
-  constexpr uint32_t kNumSubblocks = 1;
-  auto parameter_block = ParameterBlockObu::CreateMode1(
+  auto parameter_block = ParameterBlockObu::CreateMode1ConstantSubblockDuration(
       ObuHeader(), mix_presentation_obus.front().sub_mixes_[0].output_mix_gain,
-      kDuration, kConstantSubblockDuration, kNumSubblocks);
+      kDuration, kConstantSubblockDuration);
   EXPECT_THAT(parameter_block, NotNull());
   parameter_block->subblocks_[0].param_data =
       std::make_unique<MixGainParameterData>(
@@ -2287,38 +1581,33 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
-  absl::Span<const absl::Span<const InternalSampleType>>
-      output_rendered_samples;
-  EXPECT_THAT(obu_processor->RenderTemporalUnitAndMeasureLoudness(
-                  /*timestamp=*/0, parameter_blocks_with_data,
-                  audio_frames_with_data, output_rendered_samples),
-              IsOk());
+  auto rendered_samples = obu_processor->RenderTemporalUnitAndMeasureLoudness(
+      /*timestamp=*/0, parameter_blocks_with_data, audio_frames_with_data);
   constexpr int kExpectedNumSamplesPerFrame = 1;
-  EXPECT_THAT(output_rendered_samples,
-              HasShape(kTwoChannels, kExpectedNumSamplesPerFrame));
+  EXPECT_THAT(
+      rendered_samples,
+      IsOkAndHolds(HasShape(kTwoChannels, kExpectedNumSamplesPerFrame)));
 }
 
-void AddOneLayerStereoAudioElement(
-    DecodedUleb128 codec_config_id, DecodedUleb128 audio_element_id,
-    uint32_t substream_id,
-    const absl::flat_hash_map<DecodedUleb128, CodecConfigObu>&
-        codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements) {
+void AddOneLayerStereoAudioElement(DecodedUleb128 codec_config_id,
+                                   DecodedUleb128 audio_element_id,
+                                   uint32_t substream_id,
+                                   const CodecConfigsById& codec_config_obus,
+                                   AudioElementsById& audio_elements) {
   AddScalableAudioElementWithSubstreamIds(
       IamfInputLayout::kStereo, audio_element_id, codec_config_id,
       {substream_id}, codec_config_obus, audio_elements);
 }
 
 TEST(RenderTemporalUnitAndMeasureLoudness, RendersPassthroughStereo) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddOneLayerStereoAudioElement(kFirstCodecConfigId, kFirstAudioElementId,
                                 kFirstSubstreamId, codec_config_obus,
                                 audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -2360,34 +1649,30 @@ TEST(RenderTemporalUnitAndMeasureLoudness, RendersPassthroughStereo) {
       insufficient_data);
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
-  absl::Span<const absl::Span<const InternalSampleType>>
-      output_rendered_samples;
-  EXPECT_THAT(obu_processor->RenderTemporalUnitAndMeasureLoudness(
-                  /*timestamp=*/0, kNoParameterBlocks, audio_frames_with_data,
-                  output_rendered_samples),
-              IsOk());
+
+  auto rendered_samples = obu_processor->RenderTemporalUnitAndMeasureLoudness(
+      /*timestamp=*/0, kNoParameterBlocks, audio_frames_with_data);
 
   // Outer vector is for each channel, inner vector is for each tick.
   const auto kLeftChannel =
       Int32ToInternalSampleType({0x33110000, 0x77550000, 0x0a990000});
   const auto kRightChannel =
       Int32ToInternalSampleType({0x44220000, 0x08660000, 0x0dbb0000});
-  EXPECT_THAT(output_rendered_samples,
-              ElementsAre(Pointwise(Eq(), kLeftChannel),
-                          Pointwise(Eq(), kRightChannel)));
+  EXPECT_THAT(rendered_samples,
+              IsOkAndHolds(ElementsAre(Pointwise(Eq(), kLeftChannel),
+                                       Pointwise(Eq(), kRightChannel))));
 }
 
 TEST(RenderAudioFramesWithDataAndMeasureLoudness,
      RendersPassthroughStereoToWav_2) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddOneLayerStereoAudioElement(kFirstCodecConfigId, kFirstAudioElementId,
                                 kFirstSubstreamId, codec_config_obus,
                                 audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId, {kFirstAudioElementId},
       kCommonMixGainParameterId, kCommonParameterRate, mix_presentation_obus);
@@ -2422,31 +1707,28 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
           .audio_element_with_data =
               &audio_elements_with_data.at(kFirstAudioElementId),
       });
-      absl::Span<const absl::Span<const InternalSampleType>>
-          output_rendered_samples;
-      EXPECT_THAT(obu_processor->RenderTemporalUnitAndMeasureLoudness(
-                      /*timestamp=*/i, kNoParameterBlocks,
-                      audio_frames_with_data, output_rendered_samples),
-                  IsOk());
+      auto rendered_samples =
+          obu_processor->RenderTemporalUnitAndMeasureLoudness(
+              /*timestamp=*/i, kNoParameterBlocks, audio_frames_with_data);
+
       const auto kExpectedSample =
           Int32ToNormalizedFloatingPoint<InternalSampleType>(i << 16 |
                                                              (i << 24));
       const std::vector<InternalSampleType> expected_channel(kTwoChannels,
                                                              kExpectedSample);
-      EXPECT_THAT(output_rendered_samples,
-                  ElementsAre(Pointwise(Eq(), expected_channel),
-                              Pointwise(Eq(), expected_channel)));
+      EXPECT_THAT(rendered_samples,
+                  IsOkAndHolds(ElementsAre(Pointwise(Eq(), expected_channel),
+                                           Pointwise(Eq(), expected_channel))));
     }
   }
 }
 
 TEST(RenderAudioFramesWithDataAndMeasureLoudness,
      SelectsFirstMixPresentationWhenSupported) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddOneLayerStereoAudioElement(kFirstCodecConfigId, kFirstAudioElementId,
                                 kFirstSubstreamId, codec_config_obus,
                                 audio_elements_with_data);
@@ -2472,7 +1754,7 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
           &audio_elements_with_data.at(kSecondAudioElementId),
   });
 
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   constexpr auto kExpectedFirstSampleForFirstMixPresentation =
       Int32ToNormalizedFloatingPoint<InternalSampleType>(1 << 16);
   AddMixPresentationObuWithAudioElementIds(
@@ -2497,15 +1779,45 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
-  absl::Span<const absl::Span<const InternalSampleType>>
-      output_rendered_samples;
-  EXPECT_THAT(obu_processor->RenderTemporalUnitAndMeasureLoudness(
-                  /*timestamp=*/0, kNoParameterBlocks, audio_frames_with_data,
-                  output_rendered_samples),
-              IsOk());
-  EXPECT_THAT(output_rendered_samples, HasShape(2, 1));
-  EXPECT_EQ(output_rendered_samples[0][0],
+  auto rendered_samples = obu_processor->RenderTemporalUnitAndMeasureLoudness(
+      /*timestamp=*/0, kNoParameterBlocks, audio_frames_with_data);
+  ASSERT_THAT(rendered_samples, IsOk());
+  EXPECT_THAT(*rendered_samples, HasShape(2, 1));
+  EXPECT_EQ((*rendered_samples)[0][0],
             kExpectedFirstSampleForFirstMixPresentation);
+}
+
+TEST(RenderTemporalUnitAndMeasureLoudness,
+     FailsWhenTemporalUnitHasNoRelevantAudioFrames) {
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      InitAllDescriptorsForZerothOrderAmbisonics());
+  bool insufficient_data;
+  auto obu_processor = ObuProcessor::CreateForRendering(
+      kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
+      /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
+      insufficient_data);
+  ASSERT_THAT(obu_processor, NotNull());
+  EXPECT_FALSE(insufficient_data);
+  // Configure a stray audio frame.
+  constexpr DecodedUleb128 kStrayAudioFrameId = 123456789;
+  ASSERT_THAT(obu_processor->GetAudioElementsView()
+                  .at(kFirstAudioElementId)
+                  .obu.audio_substream_ids_,
+              Not(Contains(kStrayAudioFrameId)));
+  constexpr InternalTimestamp kEndTimestamp = 1;
+  const std::list<ParameterBlockWithData> kNoParameterBlocks = {};
+  std::list<AudioFrameWithData> audio_frames_with_data = {AudioFrameWithData{
+      .obu = AudioFrameObu(ObuHeader(), kStrayAudioFrameId,
+                           /*audio_frame=*/{1, 0, 0, 0}),
+      .start_timestamp = 0,
+      .end_timestamp = kEndTimestamp,
+      .audio_element_with_data =
+          &obu_processor->GetAudioElementsView().at(kFirstAudioElementId),
+  }};
+
+  EXPECT_THAT(obu_processor->RenderTemporalUnitAndMeasureLoudness(
+                  kEndTimestamp, kNoParameterBlocks, audio_frames_with_data),
+              Not(IsOk()));
 }
 
 TEST(GetOutputMixPresentationId, FailsWhenNotCreatedForRendering) {
@@ -2539,11 +1851,10 @@ TEST(GetOutputLayout, FailsWhenNotCreastedForRendering) {
 
 TEST(CreateForRendering,
      ReturnsNullptrWhenDesiredProfileVersionIsNotSupported) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddOneLayerStereoAudioElement(kFirstCodecConfigId, kFirstAudioElementId,
                                 kFirstSubstreamId, codec_config_obus,
                                 audio_elements_with_data);
@@ -2555,7 +1866,7 @@ TEST(CreateForRendering,
                                 audio_elements_with_data);
 
   // The only mix presentation is not suitable for simple or base profile.
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kFirstMixPresentationId,
       {kFirstAudioElementId, kSecondAudioElementId, kThirdAudioElementId},
@@ -2590,17 +1901,16 @@ constexpr Layout k5_1_Layout = {
         .sound_system = LoudspeakersSsConventionLayout::kSoundSystemB_0_5_0}};
 
 TEST(CreateForRendering, ForwardsChosenLayoutToSampleProcessorFactory) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId,
       {kFirstSubstreamId, kSecondSubstreamId, kThirdSubstreamId,
        kFourthSubstreamId},
       codec_config_obus, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   std::vector<LoudspeakersSsConventionLayout::SoundSystem>
       sound_system_layouts = {
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
@@ -2639,17 +1949,16 @@ TEST(CreateForRendering, ForwardsChosenLayoutToSampleProcessorFactory) {
 TEST(CreateForRendering, ForwardsVirtualChosenLayoutToSampleProcessorFactory) {
   // Set up inputs; key aspect is that the mix presentation does not contain the
   // desired layout.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId,
       {kFirstSubstreamId, kSecondSubstreamId, kThirdSubstreamId,
        kFourthSubstreamId},
       codec_config_obus, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   std::vector<LoudspeakersSsConventionLayout::SoundSystem>
       sound_system_layouts = {
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
@@ -2685,7 +1994,8 @@ TEST(CreateForRendering, ForwardsVirtualChosenLayoutToSampleProcessorFactory) {
       obu_processor->GetOutputMixPresentationId();
   EXPECT_THAT(output_mix_presentation_id,
               IsOkAndHolds(kFirstMixPresentationId));
-  EXPECT_EQ(obu_processor->mix_presentations_.front()
+  EXPECT_EQ(obu_processor->GetMixPresentationObusView()
+                .front()
                 .sub_mixes_[kSubmixIndex]
                 .layouts[kLayoutIndex]
                 .loudness_layout,
@@ -2695,17 +2005,16 @@ TEST(CreateForRendering, ForwardsVirtualChosenLayoutToSampleProcessorFactory) {
 TEST(CreateForRendering, CanChooseLayoutByMixPresentationIdOnly) {
   // Set up inputs; key aspect is that the mix presentation does not contain the
   // desired layout.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kFirstCodecConfigId, kSampleRate,
                                         codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  AudioElementsById audio_elements_with_data;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId,
       {kFirstSubstreamId, kSecondSubstreamId, kThirdSubstreamId,
        kFourthSubstreamId},
       codec_config_obus, audio_elements_with_data);
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   std::vector<LoudspeakersSsConventionLayout::SoundSystem>
       sound_system_layouts = {
           LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
@@ -2749,19 +2058,6 @@ TEST(CreateForRendering, CanChooseLayoutByMixPresentationIdOnly) {
       obu_processor->GetOutputMixPresentationId();
   EXPECT_THAT(output_mix_presentation_id,
               IsOkAndHolds(kSecondMixPresentationId));
-}
-
-TEST(CreateForRendering, NullReadBitBufferRejected) {
-  ReadBitBuffer* read_bit_buffer_nullptr = nullptr;
-  bool insufficient_data;
-
-  EXPECT_THAT(
-      ObuProcessor::CreateForRendering(
-          kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
-          /*is_exhaustive_and_exact=*/true, read_bit_buffer_nullptr,
-          insufficient_data),
-      IsNull());
-  EXPECT_FALSE(insufficient_data);
 }
 
 }  // namespace

@@ -27,6 +27,7 @@
 #include "absl/log/absl_vlog_is_on.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -53,6 +54,8 @@ constexpr absl::string_view k7_1_4InputKey = "4+7+0";
 constexpr absl::string_view k7_1_2InputKey = "7.1.2";
 constexpr absl::string_view k3_1_2InputKey = "3.1.2";
 constexpr absl::string_view k9_1_6InputKey = "9.1.6";
+constexpr absl::string_view k10_2_9_3InputKey = "9+10+3";
+constexpr absl::string_view k7_1_5_4InputKey = "7.1.5.4";
 
 // TODO(b/359180486): Unify with `IsExpandedLayoutEquivalentToSoundSystem` in
 //                    `audio_element_passthrough.cc`.
@@ -77,6 +80,15 @@ absl::StatusOr<absl::string_view> LookupInputKeyFromLoudspeakerLayout(
     case kExpandedLayoutStereoTpSi:
     case kExpandedLayoutTop6Ch:
       return k9_1_6InputKey;
+    case kExpandedLayout10_2_9_3:
+    case kExpandedLayoutLfePair:
+    case kExpandedLayoutBottom3Ch:
+      return k10_2_9_3InputKey;
+    case kExpandedLayout7_1_5_4Ch:
+    case kExpandedLayoutBottom4Ch:
+    case kExpandedLayoutTop1Ch:
+    case kExpandedLayoutTop5Ch:
+      return k7_1_5_4InputKey;
     default:
       return absl::InvalidArgumentError(absl::StrCat(
           "Channel order not found for layout= ", expanded_layout));
@@ -162,8 +174,7 @@ AudioElementRendererChannelToChannel::CreateFromScalableChannelLayoutConfig(
     ABSL_LOG(ERROR) << input_key.status();
     return nullptr;
   }
-  const auto& output_key =
-      renderer_utils::LookupOutputKeyFromPlaybackLayout(playback_layout);
+  const auto& output_key = LookupOutputKeyFromPlaybackLayout(playback_layout);
   if (!output_key.ok()) {
     ABSL_LOG(ERROR) << output_key.status();
     return nullptr;
@@ -176,9 +187,11 @@ AudioElementRendererChannelToChannel::CreateFromScalableChannelLayoutConfig(
   }
 
   int32_t num_output_channels = 0;
-  if (!MixPresentationObu::GetNumChannelsFromLayout(playback_layout,
-                                                    num_output_channels)
-           .ok()) {
+  const auto& num_output_channels_status =
+      MixPresentationObu::GetNumChannelsFromLayout(playback_layout,
+                                                   num_output_channels);
+  if (!num_output_channels_status.ok()) {
+    ABSL_LOG(ERROR) << num_output_channels_status;
     return nullptr;
   }
 

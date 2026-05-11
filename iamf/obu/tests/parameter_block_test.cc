@@ -11,7 +11,9 @@
  */
 #include "iamf/obu/parameter_block.h"
 
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -26,11 +28,14 @@
 #include "iamf/common/utils/numeric_utils.h"
 #include "iamf/common/write_bit_buffer.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
 #include "iamf/obu/extension_parameter_data.h"
 #include "iamf/obu/mix_gain_parameter_data.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/extended_param_definition.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/tests/obu_test_base.h"
 #include "iamf/obu/types.h"
@@ -42,6 +47,8 @@ using absl_testing::IsOk;
 using absl_testing::IsOkAndHolds;
 using ::testing::Not;
 using ::testing::NotNull;
+
+using absl::MakeConstSpan;
 using enum MixGainParameterData::AnimationType;
 using enum DemixingInfoParameterData::DMixPMode;
 using enum DemixingInfoParameterData::WIdxUpdateRule;
@@ -52,6 +59,15 @@ constexpr DecodedUleb128 kParameterRate = 48000;
 constexpr DecodedUleb128 kDuration = 1024;
 constexpr DecodedUleb128 kConstantSubblockDuration = 1024;
 constexpr DecodedUleb128 kNumSubblocks = 1;
+
+constexpr std::array<uint8_t, 5> kExtraParameterDataBytes = {'e', 'x', 't', 'r',
+                                                             'a'};
+constexpr std::array<uint8_t, 5> kFirstParameterDataBytes = {'f', 'i', 'r', 's',
+                                                             't'};
+constexpr std::array<uint8_t, 6> kSecondParameterDataBytes = {'s', 'e', 'c',
+                                                              'o', 'n', 'd'};
+
+constexpr std::array<DecodedUleb128, 3> kThreeSubblockDurations = {1, 2, 3};
 
 // TODO(b/273545873): Add more "expected failure" tests. Add more "successful"
 //                    test cases to existing tests.
@@ -123,12 +139,11 @@ TEST(CreateMode0, ReturnsNullptrWhenParamDefinitionIsMode1) {
             nullptr);
 }
 
-TEST(CreateMode1, GettersReturnExpectedValues) {
+TEST(CreateMode1ConstantSubblockDuration, GettersReturnExpectedValues) {
   auto param_definition = CreateParamDefinitionMode1();
 
-  auto obu =
-      ParameterBlockObu::CreateMode1(ObuHeader(), param_definition, kDuration,
-                                     kConstantSubblockDuration, kNumSubblocks);
+  auto obu = ParameterBlockObu::CreateMode1ConstantSubblockDuration(
+      ObuHeader(), param_definition, kDuration, kConstantSubblockDuration);
 
   // Under mode 1, the getters return data directly in the OBU.
   EXPECT_THAT(obu, NotNull());
@@ -140,27 +155,119 @@ TEST(CreateMode1, GettersReturnExpectedValues) {
               IsOkAndHolds(kConstantSubblockDuration));
 }
 
-TEST(CreateMode1, SetsNumSubblocksWhenConstantSubblockDurationIsZero) {
+TEST(CreateMode1VariableSubblockDuration,
+     SetsNumSubblocksWhenConstantSubblockDurationIsZero) {
   auto param_definition = CreateParamDefinitionMode1();
 
-  constexpr DecodedUleb128 kTwoSubblocks = 2;
-  constexpr DecodedUleb128 kConstantSubblockDuration = 0;
-  auto obu =
-      ParameterBlockObu::CreateMode1(ObuHeader(), param_definition, kDuration,
-                                     kConstantSubblockDuration, kTwoSubblocks);
+  auto obu = ParameterBlockObu::CreateMode1VariableSubblockDuration(
+      ObuHeader(), param_definition, kThreeSubblockDurations);
 
   // Under mode 1, the getters return data directly in the OBU.
   EXPECT_THAT(obu, NotNull());
-  EXPECT_EQ(obu->GetNumSubblocks(), kTwoSubblocks);
+  EXPECT_EQ(obu->GetNumSubblocks(), kThreeSubblockDurations.size());
+  EXPECT_THAT(obu->GetSubblockDuration(0),
+              IsOkAndHolds(kThreeSubblockDurations[0]));
+  EXPECT_THAT(obu->GetSubblockDuration(1),
+              IsOkAndHolds(kThreeSubblockDurations[1]));
+  EXPECT_THAT(obu->GetSubblockDuration(2),
+              IsOkAndHolds(kThreeSubblockDurations[2]));
 }
 
-TEST(CreateMode1, ReturnsNullptrWhenParamDefinitionIsMode0) {
+TEST(CreateMode1ConstantSubblockDuration,
+     ReturnsNullptrWhenParamDefinitionIsMode0) {
   auto param_definition = CreateParamDefinitionMode0();
 
   EXPECT_EQ(
-      ParameterBlockObu::CreateMode1(ObuHeader(), param_definition, kDuration,
-                                     kConstantSubblockDuration, kNumSubblocks),
+      ParameterBlockObu::CreateMode1ConstantSubblockDuration(
+          ObuHeader(), param_definition, kDuration, kConstantSubblockDuration),
       nullptr);
+}
+
+TEST(CreateMode1ConstantSubblockDuration, ReturnsNullptrWhenDurationIsZero) {
+  auto param_definition = CreateParamDefinitionMode1();
+
+  EXPECT_EQ(ParameterBlockObu::CreateMode1ConstantSubblockDuration(
+                ObuHeader(), param_definition, /*duration=*/0,
+                kConstantSubblockDuration),
+            nullptr);
+}
+
+TEST(CreateMode1ConstantSubblockDuration,
+     ReturnsNullptrWhenConstantSubblockDurationIsZero) {
+  auto param_definition = CreateParamDefinitionMode1();
+
+  EXPECT_EQ(ParameterBlockObu::CreateMode1ConstantSubblockDuration(
+                ObuHeader(), param_definition, kDuration,
+                /*constant_subblock_duration=*/0),
+            nullptr);
+}
+
+TEST(CreateMode1VariableSubblockDuration,
+     ReturnsNullptrWhenParamDefinitionIsMode0) {
+  auto param_definition = CreateParamDefinitionMode0();
+  const std::vector<DecodedUleb128> subblock_durations = {1, 2};
+
+  EXPECT_EQ(
+      ParameterBlockObu::CreateMode1VariableSubblockDuration(
+          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
+      nullptr);
+}
+
+TEST(CreateMode1VariableSubblockDuration,
+     ReturnsNullptrWhenSubblockDurationsIsEmpty) {
+  auto param_definition = CreateParamDefinitionMode1();
+  const std::vector<DecodedUleb128> subblock_durations = {};
+
+  EXPECT_EQ(
+      ParameterBlockObu::CreateMode1VariableSubblockDuration(
+          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
+      nullptr);
+}
+
+TEST(CreateMode1VariableSubblockDuration,
+     ReturnsNullptrWhenSubblockDurationsOverflow) {
+  auto param_definition = CreateParamDefinitionMode1();
+  const std::vector<DecodedUleb128> subblock_durations = {
+      std::numeric_limits<DecodedUleb128>::max(), 1};
+
+  EXPECT_EQ(
+      ParameterBlockObu::CreateMode1VariableSubblockDuration(
+          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
+      nullptr);
+}
+
+TEST(CreateMode1VariableSubblockDuration, ReturnsNullptrWhenDurationIsZero) {
+  auto param_definition = CreateParamDefinitionMode1();
+  const std::vector<DecodedUleb128> subblock_durations = {0, 0};
+
+  EXPECT_EQ(
+      ParameterBlockObu::CreateMode1VariableSubblockDuration(
+          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
+      nullptr);
+}
+
+TEST(CreateFromBuffer, InvalidWhenDurationIsZero) {
+  // Parameter with duration 0.
+  const std::vector<uint8_t> kParameterBlockWithZeroDuration = {
+      // Parameter ID.
+      kParameterId,
+      // Duration.
+      0x00,
+      // Constant subblock duration.
+      0x00,
+      // Number of subblocks.
+      0x00,
+  };
+  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      MakeConstSpan(kParameterBlockWithZeroDuration));
+  MixGainParamDefinition param_definition = CreateParamDefinitionMode1();
+  param_definition.parameter_id_ = kParameterId;
+
+  EXPECT_THAT(
+      ParameterBlockObu::CreateFromBuffer(
+          ObuHeader{.obu_type = kObuIaParameterBlock},
+          kParameterBlockWithZeroDuration.size(), param_definition, *buffer),
+      Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, InvalidWhenObuSizeIsTooSmallToReadParameterId) {
@@ -197,10 +304,10 @@ TEST(CreateFromBuffer, InvalidWhenObuSizeIsTooSmallToReadParameterId) {
               IsOk());
 
   // But it would be invalid if the OBU size is too small.
-  EXPECT_FALSE(ParameterBlockObu::CreateFromBuffer(
-                   ObuHeader{.obu_type = kObuIaParameterBlock},
-                   kIncorrectObuSize, param_definition, *buffer)
-                   .ok());
+  EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
+                  ObuHeader{.obu_type = kObuIaParameterBlock},
+                  kIncorrectObuSize, param_definition, *buffer),
+              Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, ParamDefinitionMode1) {
@@ -267,7 +374,65 @@ TEST(CreateFromBuffer, ParamDefinitionMode1) {
   EXPECT_FLOAT_EQ(linear_mix_gain, 1.8335015f);
 
   // Parameter blocks are open intervals.
-  EXPECT_FALSE((*parameter_block)->GetLinearMixGain(10, linear_mix_gain).ok());
+  EXPECT_THAT((*parameter_block)->GetLinearMixGain(10, linear_mix_gain),
+              Not(IsOk()));
+}
+
+TEST(CreateFromBuffer, ReturnsErrorWhenNumSubblocksIsGreaterThanTotalDuration) {
+  const DecodedUleb128 kParameterId = 0x07;
+  constexpr auto kParameterBlockWithImplausibleNumSubblocks =
+      std::to_array<uint8_t>({
+          // Parameter ID.
+          kParameterId,
+          // Duration.
+          0x01,
+          // Constant subblock duration.
+          0x00,
+          // Number of subblocks (leb128).
+          0x80,
+          0x80,
+          0x80,
+          0x80,
+          0x0f,
+      });
+  const int64_t payload_size =
+      kParameterBlockWithImplausibleNumSubblocks.size();
+  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      MakeConstSpan(kParameterBlockWithImplausibleNumSubblocks));
+  MixGainParamDefinition param_definition;
+  param_definition.parameter_id_ = kParameterId;
+  param_definition.parameter_rate_ = 1;
+  param_definition.param_definition_mode_ = 1;
+
+  EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
+                  ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
+                  param_definition, *buffer),
+              Not(IsOk()));
+}
+
+TEST(CreateFromBuffer, FailsWhenNumSubblocksIsGreaterThan192000) {
+  std::vector<uint8_t> source_data = {
+      // Parameter ID.
+      kParameterId,
+      // Duration.
+      0x81,
+      0xdc,
+      0x0b,  // 192,001
+      // Constant subblock duration.
+      0x01,
+  };
+  const int64_t payload_size = source_data.size();
+  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      absl::MakeConstSpan(source_data));
+  MixGainParamDefinition param_definition;
+  param_definition.parameter_id_ = kParameterId;
+  param_definition.parameter_rate_ = 1;
+  param_definition.param_definition_mode_ = 1;
+
+  EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
+                  ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
+                  param_definition, *buffer),
+              Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, ParamDefinitionMode0) {
@@ -329,7 +494,8 @@ TEST(CreateFromBuffer, ParamDefinitionMode0) {
   EXPECT_FLOAT_EQ(linear_mix_gain, 1.8335015f);
 
   // Parameter blocks are open intervals.
-  EXPECT_FALSE((*parameter_block)->GetLinearMixGain(10, linear_mix_gain).ok());
+  EXPECT_THAT((*parameter_block)->GetLinearMixGain(10, linear_mix_gain),
+              Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, FailsWhenSubblockDurationsAreInconsistent) {
@@ -360,10 +526,10 @@ TEST(CreateFromBuffer, FailsWhenSubblockDurationsAreInconsistent) {
   param_definition.parameter_id_ = kParameterId;
   param_definition.parameter_rate_ = 1;
   param_definition.param_definition_mode_ = 1;
-  EXPECT_FALSE(ParameterBlockObu::CreateFromBuffer(
-                   ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
-                   param_definition, *buffer)
-                   .ok());
+  EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
+                  ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
+                  param_definition, *buffer),
+              Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, InvalidWhenParamDefinitionIdDoesNotMatchBitstream) {
@@ -398,10 +564,10 @@ TEST(CreateFromBuffer, InvalidWhenParamDefinitionIdDoesNotMatchBitstream) {
   auto buffer_to_use_without_metadata =
       MemoryBasedReadBitBuffer::CreateFromSpan(
           absl::MakeConstSpan(source_data));
-  EXPECT_FALSE(ParameterBlockObu::CreateFromBuffer(
-                   ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
-                   param_definition, *buffer_to_use_without_metadata)
-                   .ok());
+  EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
+                  ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
+                  param_definition, *buffer_to_use_without_metadata),
+              Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, DemixingParamDefinitionMode0) {
@@ -534,23 +700,18 @@ class ParameterBlockObuTestBase : public ObuTestBase {
     // Code within `iamf_tools` will find the associated Audio Element or Mix
     // Presentation OBU and use that metadata. For testing here the metadata is
     // initialized based on `metadata_args_`.
-    if (param_definition_->param_definition_mode_ == 1) {
-      obu_ = ParameterBlockObu::CreateMode1(
-          header_, *param_definition_, duration_args_.duration,
-          duration_args_.constant_subblock_duration,
-          duration_args_.num_subblocks);
-      EXPECT_THAT(obu_, NotNull());
-
-      // With all memory allocated set the subblock durations.
-      for (int i = 0; i < duration_args_.subblock_durations.size(); i++) {
-        EXPECT_THAT(
-            obu_->SetSubblockDuration(i, duration_args_.subblock_durations[i]),
-            IsOk());
-      }
-    } else {
+    if (param_definition_->param_definition_mode_ == 0) {
       obu_ = ParameterBlockObu::CreateMode0(header_, *param_definition_);
-      EXPECT_THAT(obu_, (NotNull()));
+    } else if (duration_args_.subblock_durations.empty()) {
+      obu_ = ParameterBlockObu::CreateMode1ConstantSubblockDuration(
+          header_, *param_definition_, duration_args_.duration,
+          duration_args_.constant_subblock_duration);
+    } else {
+      obu_ = ParameterBlockObu::CreateMode1VariableSubblockDuration(
+          header_, *param_definition_, duration_args_.subblock_durations);
     }
+
+    EXPECT_THAT(obu_, (NotNull()));
   }
 };
 
@@ -597,21 +758,19 @@ TEST_F(MixGainParameterBlockTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixGainParameterBlockTest,
-       ValidateAndWriteObuIllegalTrimmingStatusFlag) {
-  header_.obu_trimming_status_flag = true;
+       ValidateAndWriteObuWithReservedTypeSpecificFlag) {
+  header_.type_specific_flag = true;
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(MixGainParameterBlockTest, ExtensionHeader) {
-  header_.obu_extension_flag = true;
-  header_.extension_header_size = 5;
   header_.extension_header_bytes = {'e', 'x', 't', 'r', 'a'};
 
   expected_header_ = {kObuIaParameterBlock << 3 | kObuExtensionFlagBitMask,
@@ -644,25 +803,6 @@ TEST_F(MixGainParameterBlockTest, OneSubblockParamDefinitionMode1) {
                        kAnimateStep, 0, 1};
 
   InitAndTestWrite();
-}
-
-TEST_F(MixGainParameterBlockTest,
-       ValidateAndWriteObuFailsWithIllegalDurationInconsistent) {
-  metadata_args_.param_definition_mode = 1;
-
-  duration_args_ = {
-      .duration = 64,
-      .constant_subblock_duration = 0,
-      .num_subblocks = 2,
-      .subblock_durations = {32, 31},  // Does not sum to `duration`.
-  };
-
-  mix_gain_parameter_data_ = {{kAnimateStep, AnimationStepInt16{0}},
-                              {kAnimateStep, AnimationStepInt16{0}}};
-
-  InitExpectOk();
-  WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
 }
 
 TEST_F(MixGainParameterBlockTest, MultipleSubblocksParamDefinitionMode1) {
@@ -843,7 +983,7 @@ TEST_F(DemixingParameterBlockTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(DemixingParameterBlockTest,
@@ -852,7 +992,7 @@ TEST_F(DemixingParameterBlockTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 class ReconGainBlockTest : public ParameterBlockObuTestBase,
@@ -866,12 +1006,15 @@ class ReconGainBlockTest : public ParameterBlockObuTestBase,
         std::make_unique<ReconGainParamDefinition>(kAudioElementId);
 
     // Copy additional recon gain-related data over.
-    recon_gain_param_definition->aux_data_.resize(metadata_args_.num_layers);
+    recon_gain_param_definition->aux_data_.reserve(metadata_args_.num_layers);
     for (int i = 0; i < metadata_args_.num_layers; i++) {
-      auto& aux_data = recon_gain_param_definition->aux_data_[i];
-      aux_data.recon_gain_is_present_flag =
-          metadata_args_.recon_gain_is_present_flags[i];
-      // `aux_data.channel_number_for_layer` not used in these tests.
+      recon_gain_param_definition->aux_data_.emplace_back(
+          ReconGainParamDefinition::ReconGainAuxiliaryData{
+              .recon_gain_is_present_flag =
+                  metadata_args_.recon_gain_is_present_flags[i],
+              // `channel_number_for_layer` is not used in these tests.
+              .channel_numbers_for_layer = {0, 0, 0, 0},
+          });
     }
 
     param_definition_ = std::move(recon_gain_param_definition);
@@ -1082,7 +1225,7 @@ TEST_F(ReconGainBlockTest, ValidateAndWriteObuFailsWithMoreThanOneSubblock) {
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(ReconGainBlockTest,
@@ -1101,14 +1244,15 @@ TEST_F(ReconGainBlockTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 class ExtensionParameterBlockTest : public ParameterBlockObuTestBase,
                                     public testing::Test {
  public:
   ExtensionParameterBlockTest()
-      : ParameterBlockObuTestBase(), parameter_block_extensions_({{0, {}}}) {}
+      : ParameterBlockObuTestBase(),
+        parameter_block_extensions_({ExtensionParameterData()}) {}
 
  protected:
   void CreateParamDefinition() override {
@@ -1119,8 +1263,6 @@ class ExtensionParameterBlockTest : public ParameterBlockObuTestBase,
   void InitParameterBlockTypeSpecificFields() override {
     ASSERT_EQ(parameter_block_extensions_.size(), obu_->subblocks_.size());
     for (int i = 0; i < parameter_block_extensions_.size(); i++) {
-      ASSERT_EQ(parameter_block_extensions_[i].parameter_data_size,
-                parameter_block_extensions_[i].parameter_data_bytes.size());
       obu_->subblocks_[i].param_data = std::make_unique<ExtensionParameterData>(
           parameter_block_extensions_[i]);
     }
@@ -1148,10 +1290,15 @@ TEST_F(ExtensionParameterBlockTest, MaxParamDefinitionType) {
 
 TEST_F(ExtensionParameterBlockTest,
        OneSubblockNonzeroSizeParamDefinitionMode0) {
-  parameter_block_extensions_ = {{5, {'e', 'x', 't', 'r', 'a'}}};
+  parameter_block_extensions_ = {
+      ExtensionParameterData(kExtraParameterDataBytes)};
 
   expected_header_ = {kObuIaParameterBlock << 3, 7};
-  expected_payload_ = {3, 5, 'e', 'x', 't', 'r', 'a'};
+  expected_payload_ = {3,
+                       // `parameter_data_size`.
+                       5,
+                       // `parameter_data_bytes`.
+                       'e', 'x', 't', 'r', 'a'};
 
   InitAndTestWrite();
 }
@@ -1159,12 +1306,20 @@ TEST_F(ExtensionParameterBlockTest,
 TEST_F(ExtensionParameterBlockTest, TwoSubblocksParamDefinitionMode0) {
   duration_args_ = {.duration = 64, .constant_subblock_duration = 32};
 
-  parameter_block_extensions_ = {{5, {'f', 'i', 'r', 's', 't'}},
-                                 {6, {'s', 'e', 'c', 'o', 'n', 'd'}}};
+  parameter_block_extensions_ = {
+      ExtensionParameterData(kFirstParameterDataBytes),
+      ExtensionParameterData(kSecondParameterDataBytes)};
 
   expected_header_ = {kObuIaParameterBlock << 3, 14};
-  expected_payload_ = {3, 5,   'f', 'i', 'r', 's', 't',
-                       6, 's', 'e', 'c', 'o', 'n', 'd'};
+  expected_payload_ = {3,
+                       // `parameter_data_size`.
+                       5,
+                       // `parameter_data_bytes`.
+                       'f', 'i', 'r', 's', 't',
+                       // `parameter_data_size`.
+                       6,
+                       // `parameter_data_bytes`.
+                       's', 'e', 'c', 'o', 'n', 'd'};
 
   InitAndTestWrite();
 }
@@ -1174,12 +1329,20 @@ TEST_F(ExtensionParameterBlockTest, TwoSubblocksParamDefinitionMode1) {
 
   duration_args_ = {.duration = 64, .constant_subblock_duration = 32};
 
-  parameter_block_extensions_ = {{5, {'f', 'i', 'r', 's', 't'}},
-                                 {6, {'s', 'e', 'c', 'o', 'n', 'd'}}};
+  parameter_block_extensions_ = {
+      ExtensionParameterData(kFirstParameterDataBytes),
+      ExtensionParameterData(kSecondParameterDataBytes)};
 
   expected_header_ = {kObuIaParameterBlock << 3, 16};
-  expected_payload_ = {3,   64, 32,  5,   'f', 'i', 'r', 's',
-                       't', 6,  's', 'e', 'c', 'o', 'n', 'd'};
+  expected_payload_ = {3, 64, 32,
+                       // `parameter_data_size`.
+                       5,
+                       // `parameter_data_bytes`.
+                       'f', 'i', 'r', 's', 't',
+                       // `parameter_data_size`.
+                       6,
+                       // `parameter_data_bytes`.
+                       's', 'e', 'c', 'o', 'n', 'd'};
 
   InitAndTestWrite();
 }

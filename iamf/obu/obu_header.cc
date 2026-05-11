@@ -11,11 +11,9 @@
  */
 #include "iamf/obu/obu_header.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <utility>
 #include <vector>
 
 #include "absl/base/no_destructor.h"
@@ -30,9 +28,7 @@
 #include "iamf/common/leb_generator.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/utils/macros.h"
-#include "iamf/common/utils/map_utils.h"
 #include "iamf/common/utils/numeric_utils.h"
-#include "iamf/common/utils/validation_utils.h"
 #include "iamf/common/write_bit_buffer.h"
 #include "iamf/obu/types.h"
 
@@ -40,51 +36,29 @@ namespace iamf_tools {
 
 namespace {
 
+bool IsAudioFrame(ObuType type) {
+  return (kObuIaAudioFrameId0 <= type && type <= kObuIaAudioFrameId17) ||
+         type == kObuIaAudioFrame;
+}
+
 // Returns `true` if this `ObuType` is allowed to have the `obu_redundant_copy`
 // flag set. `false` otherwise.
 bool IsRedundantCopyAllowed(ObuType type) {
-  if (kObuIaAudioFrameId0 <= type && type <= kObuIaAudioFrameId17) {
+  if (IsAudioFrame(type) || type == kObuIaTemporalDelimiter ||
+      type == kObuIaParameterBlock) {
     return false;
   }
-
-  switch (type) {
-    case kObuIaTemporalDelimiter:
-    case kObuIaAudioFrame:
-    case kObuIaParameterBlock:
-      return false;
-    default:
-      return true;
-  }
+  return true;
 }
 
-// Returns `true` if this `ObuType` is allowed to have the
-// `obu_trimming_status_flag` flag set. `false` otherwise.
-bool IsTrimmingStatusFlagAllowed(ObuType type) {
-  if (kObuIaAudioFrameId0 <= type && type <= kObuIaAudioFrameId17) {
-    return true;
-  }
-  switch (type) {
-    case kObuIaAudioFrame:
-      return true;
-    default:
-      return false;
-  }
+bool IsTypeSpecificFlagAllowed(ObuType type) {
+  return IsAudioFrame(type) || type == kObuIaTemporalDelimiter ||
+         type == kObuIaMixPresentation;
 }
 
 // Validates the OBU and returns an error if anything is non-comforming.
 // Requires that all fields including `obu_size_` are initialized.
 absl::Status Validate(const ObuHeader& header) {
-  // Validate member fields are self-consistent.
-  if (!header.obu_extension_flag && header.extension_header_size > 0) {
-    return absl::InvalidArgumentError(
-        "`obu_extension_flag_` implied there was no extension header, "
-        "but `extension_header_size_` indicates there is one.");
-  }
-
-  RETURN_IF_NOT_OK(ValidateContainerSizeEqual("extension_header_bytes_",
-                                              header.extension_header_bytes,
-                                              header.extension_header_size));
-
   // Validate IAMF imposed requirements.
   if (header.obu_redundant_copy && !IsRedundantCopyAllowed(header.obu_type)) {
     return absl::InvalidArgumentError(absl::StrCat(
@@ -92,12 +66,11 @@ absl::Status Validate(const ObuHeader& header) {
         header.obu_type));
   }
 
-  if (header.obu_trimming_status_flag &&
-      !IsTrimmingStatusFlagAllowed(header.obu_type)) {
+  if (header.type_specific_flag &&
+      !IsTypeSpecificFlagAllowed(header.obu_type)) {
     return absl::InvalidArgumentError(absl::StrCat(
-        "The trimming status flag flag is not allowed to be set for "
-        "obu_type= ",
-        header.obu_type));
+        "The type-specific flag is reserved for obu_type= ", header.obu_type,
+        " and SHALL be set to 0"));
   }
 
   return absl::OkStatus();
@@ -106,19 +79,16 @@ absl::Status Validate(const ObuHeader& header) {
 absl::Status WriteFieldsAfterObuSize(const ObuHeader& header,
                                      WriteBitBuffer& wb) {
   // These fields are conditionally in the OBU.
-  if (header.obu_trimming_status_flag) {
+  if (header.GetObuTrimmingStatusFlag()) {
     RETURN_IF_NOT_OK(wb.WriteUleb128(header.num_samples_to_trim_at_end));
     RETURN_IF_NOT_OK(wb.WriteUleb128(header.num_samples_to_trim_at_start));
   }
 
   // These fields are conditionally in the OBU.
-  if (header.obu_extension_flag) {
-    RETURN_IF_NOT_OK(wb.WriteUleb128(header.extension_header_size));
-    RETURN_IF_NOT_OK(ValidateContainerSizeEqual("extension_header_bytes_",
-                                                header.extension_header_bytes,
-                                                header.extension_header_size));
+  if (header.GetExtensionHeaderFlag()) {
+    RETURN_IF_NOT_OK(wb.WriteUleb128(header.GetExtensionHeaderSize()));
     RETURN_IF_NOT_OK(
-        wb.WriteUint8Span(absl::MakeConstSpan(header.extension_header_bytes)));
+        wb.WriteUint8Span(absl::MakeConstSpan(*header.extension_header_bytes)));
   }
 
   return absl::OkStatus();
@@ -135,7 +105,7 @@ absl::Status WriteFieldsAfterObuSize(const ObuHeader& header,
 // irrelevant.
 absl::Status ValidateObuIsUnderTwoMegabytes(DecodedUleb128 obu_size,
                                             size_t size_of_obu_size) {
-  ABSL_CHECK_LE(size_of_obu_size, kMaxLeb128Size);
+  ABSL_CHECK_LE(size_of_obu_size, static_cast<size_t>(kMaxLeb128Size));
 
   // Subtract out `obu_size` and all preceding data (one byte).
   const uint32_t max_obu_size =
@@ -218,10 +188,10 @@ absl::Status GetObuSizeAndValidate(const LebGenerator& leb_generator,
 // bytes that contain payload data. See
 // https://aomediacodec.github.io/iamf/#obu_size for more details.
 int64_t GetObuPayloadSize(DecodedUleb128 obu_size,
-                          uint8_t num_samples_to_trim_at_end_size,
-                          uint8_t num_samples_to_trim_at_start_size,
-                          uint8_t extension_header_size_size,
-                          uint8_t extension_header_bytes_size) {
+                          int8_t num_samples_to_trim_at_end_size,
+                          int8_t num_samples_to_trim_at_start_size,
+                          int8_t extension_header_size_size,
+                          DecodedUleb128 extension_header_bytes_size) {
   return static_cast<int64_t>(obu_size) -
          (num_samples_to_trim_at_end_size + num_samples_to_trim_at_start_size +
           extension_header_size_size + extension_header_bytes_size);
@@ -249,17 +219,18 @@ absl::Status FillHeaderMetadata(ReadBitBuffer& rb,
 
 bool ObuHeader::IsTemporalUnitObuType(const ObuType obu_type) {
   static const absl::NoDestructor<absl::flat_hash_set<ObuType>>
-      kTemporalUnitObuTypes({kObuIaAudioFrame,       kObuIaAudioFrameId0,
-                             kObuIaAudioFrameId1,    kObuIaAudioFrameId2,
-                             kObuIaAudioFrameId3,    kObuIaAudioFrameId4,
-                             kObuIaAudioFrameId5,    kObuIaAudioFrameId6,
-                             kObuIaAudioFrameId7,    kObuIaAudioFrameId8,
-                             kObuIaAudioFrameId9,    kObuIaAudioFrameId10,
-                             kObuIaAudioFrameId11,   kObuIaAudioFrameId12,
-                             kObuIaAudioFrameId13,   kObuIaAudioFrameId14,
-                             kObuIaAudioFrameId15,   kObuIaAudioFrameId16,
-                             kObuIaAudioFrameId17,   kObuIaParameterBlock,
-                             kObuIaTemporalDelimiter});
+      kTemporalUnitObuTypes(absl::flat_hash_set<ObuType>(
+          {kObuIaAudioFrame,       kObuIaAudioFrameId0,
+           kObuIaAudioFrameId1,    kObuIaAudioFrameId2,
+           kObuIaAudioFrameId3,    kObuIaAudioFrameId4,
+           kObuIaAudioFrameId5,    kObuIaAudioFrameId6,
+           kObuIaAudioFrameId7,    kObuIaAudioFrameId8,
+           kObuIaAudioFrameId9,    kObuIaAudioFrameId10,
+           kObuIaAudioFrameId11,   kObuIaAudioFrameId12,
+           kObuIaAudioFrameId13,   kObuIaAudioFrameId14,
+           kObuIaAudioFrameId15,   kObuIaAudioFrameId16,
+           kObuIaAudioFrameId17,   kObuIaParameterBlock,
+           kObuIaTemporalDelimiter}));
   return kTemporalUnitObuTypes->contains(obu_type);
 }
 
@@ -284,8 +255,8 @@ absl::Status ObuHeader::ValidateAndWrite(int64_t payload_serialized_size,
   // Write the OBU Header to the buffer.
   RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(obu_type, 5));
   RETURN_IF_NOT_OK(wb.WriteBoolean(obu_redundant_copy));
-  RETURN_IF_NOT_OK(wb.WriteBoolean(obu_trimming_status_flag));
-  RETURN_IF_NOT_OK(wb.WriteBoolean(obu_extension_flag));
+  RETURN_IF_NOT_OK(wb.WriteBoolean(type_specific_flag));
+  RETURN_IF_NOT_OK(wb.WriteBoolean(GetExtensionHeaderFlag()));
   RETURN_IF_NOT_OK(wb.WriteUleb128(obu_size));
 
   RETURN_IF_NOT_OK(WriteFieldsAfterObuSize(*this, wb));
@@ -306,7 +277,8 @@ absl::Status ObuHeader::ReadAndValidate(
   RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(5, obu_type_uint64_t));
   obu_type = static_cast<ObuType>(obu_type_uint64_t);
   RETURN_IF_NOT_OK(rb.ReadBoolean(obu_redundant_copy));
-  RETURN_IF_NOT_OK(rb.ReadBoolean(obu_trimming_status_flag));
+  RETURN_IF_NOT_OK(rb.ReadBoolean(type_specific_flag));
+  bool obu_extension_flag;
   RETURN_IF_NOT_OK(rb.ReadBoolean(obu_extension_flag));
   DecodedUleb128 obu_size;
   int8_t size_of_obu_size = 0;
@@ -314,7 +286,9 @@ absl::Status ObuHeader::ReadAndValidate(
   RETURN_IF_NOT_OK(ValidateObuIsUnderTwoMegabytes(obu_size, size_of_obu_size));
   int8_t num_samples_to_trim_at_end_size = 0;
   int8_t num_samples_to_trim_at_start_size = 0;
-  if (obu_trimming_status_flag) {
+  if (GetObuTrimmingStatusFlag()) {
+    // Sometimes the type-specific flag is part of an audio frame, and it
+    // signals the trimming information.
     RETURN_IF_NOT_OK(rb.ReadULeb128(num_samples_to_trim_at_end,
                                     num_samples_to_trim_at_end_size));
     RETURN_IF_NOT_OK(rb.ReadULeb128(num_samples_to_trim_at_start,
@@ -322,15 +296,16 @@ absl::Status ObuHeader::ReadAndValidate(
   }
   int8_t extension_header_size_size = 0;
   if (obu_extension_flag) {
+    DecodedUleb128 extension_header_size = 0;
     RETURN_IF_NOT_OK(
         rb.ReadULeb128(extension_header_size, extension_header_size_size));
-    extension_header_bytes.resize(extension_header_size);
-    RETURN_IF_NOT_OK(rb.ReadUint8Span(absl::MakeSpan(extension_header_bytes)));
+    extension_header_bytes = std::vector<uint8_t>(extension_header_size);
+    RETURN_IF_NOT_OK(rb.ReadUint8Span(absl::MakeSpan(*extension_header_bytes)));
   }
-  output_payload_serialized_size = GetObuPayloadSize(
-      obu_size, num_samples_to_trim_at_end_size,
-      num_samples_to_trim_at_start_size, extension_header_size_size,
-      extension_header_bytes.size());
+  output_payload_serialized_size =
+      GetObuPayloadSize(obu_size, num_samples_to_trim_at_end_size,
+                        num_samples_to_trim_at_start_size,
+                        extension_header_size_size, GetExtensionHeaderSize());
   if (output_payload_serialized_size < 0) {
     return absl::InvalidArgumentError(
         "obu_size not valid for OBU flags. Negative remaining payload size.");
@@ -339,6 +314,45 @@ absl::Status ObuHeader::ReadAndValidate(
   RETURN_IF_NOT_OK(Validate(*this));
 
   return absl::OkStatus();
+}
+
+bool ObuHeader::GetObuTrimmingStatusFlag() const {
+  if (IsAudioFrame(obu_type)) {
+    return type_specific_flag;
+  } else {
+    // Under other types, this flag is named something else, or is reserved.
+    return false;
+  }
+}
+
+bool ObuHeader::GetOptionalFieldsFlag() const {
+  if (obu_type == kObuIaMixPresentation) {
+    return type_specific_flag;
+  } else {
+    // Under other types, this flag is named something else, or is reserved.
+    return false;
+  }
+}
+
+bool ObuHeader::GetIsKeyFrame() const {
+  if (obu_type == kObuIaTemporalDelimiter) {
+    // `type_specific_flag`  represents `is_not_key_frame` for temporal
+    // delimiter OBUs. Invert it to provide a cleaner function name without the
+    // negation.
+    return !type_specific_flag;
+  } else {
+    // Under other types, this flag is named something else, or is reserved.
+    return false;
+  }
+}
+
+bool ObuHeader::GetExtensionHeaderFlag() const {
+  return extension_header_bytes.has_value();
+}
+
+DecodedUleb128 ObuHeader::GetExtensionHeaderSize() const {
+  return extension_header_bytes.has_value() ? extension_header_bytes->size()
+                                            : 0;
 }
 
 void ObuHeader::Print(const LebGenerator& leb_generator,
@@ -352,73 +366,34 @@ void ObuHeader::Print(const LebGenerator& leb_generator,
     ABSL_LOG(ERROR) << "Error printing OBU header";
     return;
   }
-  ABSL_LOG(INFO) << "  obu_type= " << obu_type;
+  ABSL_LOG(INFO) << "  obu_type= " << absl::StrCat(obu_type);
   ABSL_LOG(INFO) << "  size_of(payload_) " << payload_serialized_size;
 
-  ABSL_LOG(INFO) << "  obu_type= " << absl::StrCat(obu_type);
   ABSL_LOG(INFO) << "  obu_redundant_copy= " << obu_redundant_copy;
-  ABSL_LOG(INFO) << "  obu_trimming_status_flag= " << obu_trimming_status_flag;
-  ABSL_LOG(INFO) << "  obu_extension_flag= " << obu_extension_flag;
+  if (IsAudioFrame(obu_type)) {
+    ABSL_LOG(INFO) << "  obu_trimming_status_flag= " << type_specific_flag;
+  } else if (obu_type == kObuIaTemporalDelimiter) {
+    ABSL_LOG(INFO) << "  is_not_key_frame= " << type_specific_flag;
+  } else if (obu_type == kObuIaMixPresentation) {
+    ABSL_LOG(INFO) << "  optional_fields_flag= " << type_specific_flag;
+  } else {
+    ABSL_LOG(INFO) << "  reserved= " << type_specific_flag;
+  }
+
+  ABSL_LOG(INFO) << "  obu_extension_flag= " << GetExtensionHeaderFlag();
 
   ABSL_LOG(INFO) << "  obu_size=" << obu_size;
 
-  if (obu_trimming_status_flag) {
+  if (GetObuTrimmingStatusFlag()) {
     ABSL_LOG(INFO) << "  num_samples_to_trim_at_end= "
                    << num_samples_to_trim_at_end;
     ABSL_LOG(INFO) << "  num_samples_to_trim_at_start= "
                    << num_samples_to_trim_at_start;
   }
-  if (obu_extension_flag) {
-    ABSL_LOG(INFO) << "  extension_header_size= " << extension_header_size;
+
+  if (GetExtensionHeaderFlag()) {
+    ABSL_LOG(INFO) << "  extension_header_size= " << GetExtensionHeaderSize();
     ABSL_LOG(INFO) << "  extension_header_bytes omitted.";
-  }
-}
-
-template <typename Sink>
-void AbslStringify(Sink& sink, ObuType obu_type) {
-  constexpr auto kObuTypeAndDebugString =
-      std::to_array<std::pair<ObuType, absl::string_view>>({
-          {kObuIaCodecConfig, "Codec Config"},
-          {kObuIaAudioElement, "Audio Element"},
-          {kObuIaMixPresentation, "Mix Presentation"},
-          {kObuIaParameterBlock, "Parameter Block"},
-          {kObuIaTemporalDelimiter, "Temporal Delimiter"},
-          {kObuIaAudioFrame, "Audio Frame (explicit ID)"},
-          {kObuIaAudioFrameId0, "Audio Frame ID 0"},
-          {kObuIaAudioFrameId1, "Audio Frame ID 1"},
-          {kObuIaAudioFrameId2, "Audio Frame ID 2"},
-          {kObuIaAudioFrameId3, "Audio Frame ID 3"},
-          {kObuIaAudioFrameId4, "Audio Frame ID 4"},
-          {kObuIaAudioFrameId5, "Audio Frame ID 5"},
-          {kObuIaAudioFrameId6, "Audio Frame ID 6"},
-          {kObuIaAudioFrameId7, "Audio Frame ID 7"},
-          {kObuIaAudioFrameId8, "Audio Frame ID 8"},
-          {kObuIaAudioFrameId9, "Audio Frame ID 9"},
-          {kObuIaAudioFrameId10, "Audio Frame ID 10"},
-          {kObuIaAudioFrameId11, "Audio Frame ID 11"},
-          {kObuIaAudioFrameId12, "Audio Frame ID 12"},
-          {kObuIaAudioFrameId13, "Audio Frame ID 13"},
-          {kObuIaAudioFrameId14, "Audio Frame ID 14"},
-          {kObuIaAudioFrameId15, "Audio Frame ID 15"},
-          {kObuIaAudioFrameId16, "Audio Frame ID 16"},
-          {kObuIaAudioFrameId17, "Audio Frame ID 17"},
-          {kObuIaReserved24, "Reserved 24"},
-          {kObuIaReserved25, "Reserved 25"},
-          {kObuIaReserved26, "Reserved 26"},
-          {kObuIaReserved27, "Reserved 27"},
-          {kObuIaReserved28, "Reserved 28"},
-          {kObuIaReserved29, "Reserved 29"},
-          {kObuIaReserved30, "Reserved 30"},
-          {kObuIaSequenceHeader, "IA Sequence Header"},
-      });
-  static const auto kObuTypeToDebugString =
-      BuildStaticMapFromPairs(kObuTypeAndDebugString);
-
-  auto debug_string = LookupInMap(*kObuTypeToDebugString, obu_type, "ObuType");
-  if (debug_string.ok()) {
-    sink.Append(*debug_string);
-  } else {
-    sink.Append(absl::StrCat("Unknown ObuType(", obu_type, ")"));
   }
 }
 

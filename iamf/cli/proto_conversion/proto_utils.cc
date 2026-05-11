@@ -12,29 +12,50 @@
 #include "iamf/cli/proto_conversion/proto_utils.h"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "absl/log/absl_log.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "iamf/cli/proto/obu_header.pb.h"
 #include "iamf/cli/proto/param_definitions.pb.h"
 #include "iamf/cli/proto/parameter_data.pb.h"
+#include "iamf/cli/proto/types.pb.h"
 #include "iamf/cli/proto_conversion/lookup_tables.h"
 #include "iamf/common/leb_generator.h"
+#include "iamf/common/q_format_or_floating_point.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/common/utils/map_utils.h"
 #include "iamf/common/utils/numeric_utils.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
+
+absl::StatusOr<QFormatOrFloatingPoint> ProtoToQFormatOrFloatingPoint(
+    const iamf_tools_cli_proto::QFormatOrFloatingPoint&
+        input_q_format_or_floating_point) {
+  if (input_q_format_or_floating_point.has_q7_dot8()) {
+    int16_t q7_8_int16;
+    RETURN_IF_NOT_OK(StaticCastIfInRange(
+        "QFormatOrFloatingPoint.q7_dot8",
+        input_q_format_or_floating_point.q7_dot8(), q7_8_int16));
+    return QFormatOrFloatingPoint::MakeFromQ7_8(q7_8_int16);
+  } else if (input_q_format_or_floating_point.has_floating_point()) {
+    return QFormatOrFloatingPoint::CreateFromFloatingPoint(
+        input_q_format_or_floating_point.floating_point());
+  } else {
+    // By default, return a safe 0.
+    return QFormatOrFloatingPoint::MakeFromQ7_8(0);
+  }
+}
 
 absl::Status CopyParamDefinition(
     const iamf_tools_cli_proto::ParamDefinition& input_param_definition,
@@ -56,12 +77,6 @@ absl::Status CopyParamDefinition(
     return absl::OkStatus();
   }
 
-  if (input_param_definition.has_num_subblocks()) {
-    ABSL_LOG(WARNING)
-        << "Ignoring deprecated `num_subblocks` field in Parameter "
-           "Definition. Please remove it.";
-  }
-
   // Infer the number of subblocks.
   const auto num_subblocks = input_param_definition.subblock_durations_size();
   param_definition.InitializeSubblockDurations(
@@ -76,29 +91,25 @@ absl::Status CopyParamDefinition(
 
 ObuHeader GetHeaderFromMetadata(
     const iamf_tools_cli_proto::ObuHeaderMetadata& input_obu_header) {
-  if (input_obu_header.has_extension_header_size()) {
-    ABSL_LOG(WARNING)
-        << "Ignoring deprecated `ObuHeaderMetadata.extension_header_size`. "
-           "Please remove it.";
+  std::optional<std::vector<uint8_t>> extension_header_bytes;
+  if (input_obu_header.obu_extension_flag()) {
+    extension_header_bytes =
+        std::vector<uint8_t>(input_obu_header.extension_header_bytes().size());
+    std::transform(input_obu_header.extension_header_bytes().begin(),
+                   input_obu_header.extension_header_bytes().end(),
+                   extension_header_bytes->begin(),
+                   [](char c) { return static_cast<uint8_t>(c); });
   }
-  const uint32_t extension_header_size =
-      input_obu_header.extension_header_bytes().size();
-  std::vector<uint8_t> extension_header_bytes(
-      static_cast<size_t>(extension_header_size));
-  std::transform(input_obu_header.extension_header_bytes().begin(),
-                 input_obu_header.extension_header_bytes().end(),
-                 extension_header_bytes.begin(),
-                 [](char c) { return static_cast<uint8_t>(c); });
 
+  // TODO(b/475594651): The proto still calls this flag
+  //                    `obu_trimming_status_flag`.
   return ObuHeader{
       .obu_redundant_copy = input_obu_header.obu_redundant_copy(),
-      .obu_trimming_status_flag = input_obu_header.obu_trimming_status_flag(),
-      .obu_extension_flag = input_obu_header.obu_extension_flag(),
+      .type_specific_flag = input_obu_header.obu_trimming_status_flag(),
       .num_samples_to_trim_at_end =
           input_obu_header.num_samples_to_trim_at_end(),
       .num_samples_to_trim_at_start =
           input_obu_header.num_samples_to_trim_at_start(),
-      .extension_header_size = extension_header_size,
       .extension_header_bytes = extension_header_bytes};
 }
 

@@ -14,8 +14,10 @@
 #include <cstddef>
 #include <vector>
 
+#include "absl/status/statusor.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
+#include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
 #include "iamf/cli/renderer/renderer_utils.h"
 #include "iamf/common/utils/macros.h"
@@ -23,14 +25,24 @@
 
 namespace iamf_tools {
 
+AudioElementRendererBase::AudioElementRendererBase(
+    absl::Span<const ChannelLabel::Label> ordered_labels,
+    const size_t num_samples_per_frame, const size_t num_output_channels)
+    : ordered_labels_(ordered_labels.begin(), ordered_labels.end()),
+      num_samples_per_frame_(num_samples_per_frame),
+      num_output_channels_(num_output_channels),
+      samples_to_render_(ordered_labels_.size()),
+      rendered_samples_(num_output_channels),
+      kEmptyChannel(num_samples_per_frame_, 0.0) {}
+
 AudioElementRendererBase::~AudioElementRendererBase() {}
 
 absl::StatusOr<size_t> AudioElementRendererBase::RenderLabeledFrame(
     const LabeledFrame& labeled_frame) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
 
   size_t num_valid_samples = 0;
-  RETURN_IF_NOT_OK(iamf_tools::renderer_utils::ArrangeSamplesToRender(
+  RETURN_IF_NOT_OK(iamf_tools::ArrangeSamplesToRender(
       labeled_frame, ordered_labels_, kEmptyChannel, samples_to_render_,
       num_valid_samples));
 
@@ -43,12 +55,12 @@ absl::StatusOr<size_t> AudioElementRendererBase::RenderLabeledFrame(
 
 void AudioElementRendererBase::Flush(
     std::vector<std::vector<InternalSampleType>>& rendered_samples) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
 
   // Append samples in each channel of `rendered_samples_` to the corresponding
   // channel of the output `rendered_samples`.
   rendered_samples.resize(rendered_samples_.size());
-  for (int c = 0; c < rendered_samples_.size(); c++) {
+  for (size_t c = 0; c < rendered_samples_.size(); c++) {
     rendered_samples[c].insert(rendered_samples[c].end(),
                                rendered_samples_[c].begin(),
                                rendered_samples_[c].end());

@@ -12,6 +12,7 @@
 #include "iamf/common/write_bit_buffer.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -167,6 +168,22 @@ absl::Status WriteBitBuffer::WriteSigned16(int16_t data) {
   return WriteUnsignedLiteral(static_cast<uint32_t>(data) & 0xffff, 16);
 }
 
+// Writes a standard int16_t in two's complement form to the write buffer. No
+// special conversion needed as the raw value is in the correct format.
+absl::Status WriteBitBuffer::WriteSigned9(int16_t data) {
+  if (data < -256 || data > 255) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Expected value in [-256, 255]; got ", data));
+  }
+  return WriteUnsignedLiteral(static_cast<uint32_t>(data) & 0x1ff, 9);
+}
+
+// Writes a standard int8_t in two's complement form to the write buffer. No
+// special conversion needed as the raw value is in the correct format.
+absl::Status WriteBitBuffer::WriteSigned8(int8_t data) {
+  return WriteUnsignedLiteral(static_cast<uint32_t>(data) & 0xff, 8);
+}
+
 absl::Status WriteBitBuffer::WriteBoolean(bool data) {
   return WriteUnsignedLiteral(static_cast<uint32_t>(data), 1);
 }
@@ -184,13 +201,13 @@ absl::Status WriteBitBuffer::WriteString(const std::string& data) {
     RETURN_IF_NOT_OK(WriteUnsignedLiteral(static_cast<uint8_t>('\0'), 8));
     return absl::OkStatus();
   }
-  for (int i = 0; i < data.size(); ++i) {
+  for (size_t i = 0; i < data.size(); ++i) {
     if (data[i] == '\0') {
       return absl::InvalidArgumentError(
           "String contains an internal null terminator");
     }
   }
-  for (int i = 0; i < data.size(); ++i) {
+  for (size_t i = 0; i < data.size(); ++i) {
     // Note that some systems have `char` as signed and others unsigned. Write
     // the same raw byte value regardless.
     const uint8_t byte = static_cast<uint8_t>(data[i]);

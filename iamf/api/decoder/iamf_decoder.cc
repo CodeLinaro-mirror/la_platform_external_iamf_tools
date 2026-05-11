@@ -207,18 +207,17 @@ IamfStatus DecodeOneTemporalUnit(
   }
   // We may have processed bytes but not a full temporal unit.
   if (output_temporal_unit.has_value()) {
-    absl::Span<const absl::Span<const InternalSampleType>>
-        rendered_samples_for_temporal_unit;
-    absl_status = obu_processor->RenderTemporalUnitAndMeasureLoudness(
-        output_temporal_unit->output_timestamp,
-        output_temporal_unit->output_parameter_blocks,
-        output_temporal_unit->output_audio_frames,
-        rendered_samples_for_temporal_unit);
-    if (!absl_status.ok()) {
-      return AbslToIamfStatus(absl_status);
+    absl::StatusOr<absl::Span<const absl::Span<const InternalSampleType>>>
+        rendered_samples_for_temporal_unit =
+            obu_processor->RenderTemporalUnitAndMeasureLoudness(
+                output_temporal_unit->output_timestamp,
+                output_temporal_unit->output_parameter_blocks,
+                output_temporal_unit->output_audio_frames);
+    if (!rendered_samples_for_temporal_unit.ok()) {
+      return AbslToIamfStatus(rendered_samples_for_temporal_unit.status());
     }
-    rendered_samples = std::vector(rendered_samples_for_temporal_unit.begin(),
-                                   rendered_samples_for_temporal_unit.end());
+    rendered_samples = std::vector(rendered_samples_for_temporal_unit->begin(),
+                                   rendered_samples_for_temporal_unit->end());
     if (channel_reorderer.has_value()) {
       channel_reorderer->Reorder(rendered_samples);
     }
@@ -259,8 +258,8 @@ IamfStatus WriteFrameToSpan(
   const bool big_endian = false;
   size_t write_position = 0;
   uint8_t* data = output_bytes.data();
-  for (int t = 0; t < frame[0].size(); t++) {
-    for (int c = 0; c < frame.size(); ++c) {
+  for (size_t t = 0; t < frame[0].size(); t++) {
+    for (size_t c = 0; c < frame.size(); ++c) {
       int32_t sample;
       absl::Status absl_status =
           NormalizedFloatingPointToInt32(frame[c][t], sample);
@@ -499,6 +498,9 @@ IamfStatus IamfDecoder::Reset() {
 
   // Clear the rendered samples.
   state_->rendered_samples = {};
+
+  // Clear the channel reorderer.
+  state_->channel_reorderer = std::nullopt;
 
   // Set state.
   state_->status = DecoderStatus::kAcceptingData;

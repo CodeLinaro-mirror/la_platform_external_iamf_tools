@@ -25,10 +25,23 @@
 #include "absl/strings/string_view.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "iamf/cli/descriptor_obus.h"
+#include "iamf/cli/proto/element_gain_offset_config.pb.h"
 #include "iamf/cli/proto/mix_presentation.pb.h"
+#include "iamf/cli/proto/obu_header.pb.h"
 #include "iamf/cli/proto/param_definitions.pb.h"
+#include "iamf/cli/proto/types.pb.h"
 #include "iamf/cli/tests/cli_test_utils.h"
+#include "iamf/common/q_format_or_floating_point.h"
+#include "iamf/obu/element_gain_offset_config.h"
 #include "iamf/obu/mix_presentation.h"
+#include "iamf/obu/param_definitions/cart16_param_definition.h"
+#include "iamf/obu/param_definitions/cart8_param_definition.h"
+#include "iamf/obu/param_definitions/dual_cart16_param_definition.h"
+#include "iamf/obu/param_definitions/dual_cart8_param_definition.h"
+#include "iamf/obu/param_definitions/dual_polar_param_definition.h"
+#include "iamf/obu/param_definitions/polar_param_definition.h"
+#include "iamf/obu/rendering_config.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/repeated_ptr_field.h"
 #include "src/google/protobuf/text_format.h"
@@ -41,10 +54,12 @@ namespace {
 using ::absl_testing::IsOk;
 using ::testing::ElementsAreArray;
 using ::testing::Not;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 typedef ::google::protobuf::RepeatedPtrField<
     iamf_tools_cli_proto::MixPresentationObuMetadata>
     MixPresentationObuMetadatas;
 using enum iamf_tools_cli_proto::HeadPhonesRenderingMode;
+using enum iamf_tools_cli_proto::BinauralFilterProfile;
 
 constexpr DecodedUleb128 kMixPresentationId = 42;
 constexpr DecodedUleb128 kAudioElementId = 300;
@@ -124,7 +139,7 @@ TEST(Generate, CopiesSoundSystem13_6_9_0) {
       ->set_sound_system(iamf_tools_cli_proto::SOUND_SYSTEM_13_6_9_0);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -139,9 +154,37 @@ TEST(Generate, CopiesSoundSystem13_6_9_0) {
             kExpectedSoundSystem);
 }
 
-TEST(Generate, CopiesReservedHeadphonesRenderingMode2) {
-  const auto kExpectedHeadphonesRenderingMode2 =
-      RenderingConfig::kHeadphonesRenderingModeReserved2;
+TEST(Generate, CopiesSoundSystem14_5_7_4) {
+  const auto kExpectedSoundSystem =
+      LoudspeakersSsConventionLayout::SoundSystem::kSoundSystem14_5_7_4;
+  MixPresentationObuMetadatas mix_presentation_metadata = {};
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_layouts(0)
+      ->mutable_loudness_layout()
+      ->mutable_ss_layout()
+      ->set_sound_system(iamf_tools_cli_proto::SOUND_SYSTEM_14_5_7_4);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_specific_layout = generated_obus.front()
+                                              .sub_mixes_[0]
+                                              .layouts[0]
+                                              .loudness_layout.specific_layout;
+  EXPECT_TRUE(std::holds_alternative<LoudspeakersSsConventionLayout>(
+      generated_specific_layout));
+  EXPECT_EQ(std::get<LoudspeakersSsConventionLayout>(generated_specific_layout)
+                .sound_system,
+            kExpectedSoundSystem);
+}
+
+TEST(Generate, CopiesHeadphonesRenderingModeBinauralWorldLocked) {
+  const auto kExpectedHeadphonesRenderingModeBinauralWorldLocked =
+      RenderingConfig::kHeadphonesRenderingModeBinauralWorldLocked;
   MixPresentationObuMetadatas mix_presentation_metadata = {};
   FillMixPresentationMetadata(mix_presentation_metadata.Add());
   mix_presentation_metadata.at(0)
@@ -149,10 +192,10 @@ TEST(Generate, CopiesReservedHeadphonesRenderingMode2) {
       ->mutable_audio_elements(0)
       ->mutable_rendering_config()
       ->set_headphones_rendering_mode(
-          iamf_tools_cli_proto::HEADPHONES_RENDERING_MODE_RESERVED_2);
+          HEADPHONES_RENDERING_MODE_BINAURAL_WORLD_LOCKED);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -160,7 +203,57 @@ TEST(Generate, CopiesReservedHeadphonesRenderingMode2) {
                 .sub_mixes_[0]
                 .audio_elements[0]
                 .rendering_config.headphones_rendering_mode,
-            kExpectedHeadphonesRenderingMode2);
+            kExpectedHeadphonesRenderingModeBinauralWorldLocked);
+}
+
+TEST(Generate,
+     CopiesDeprecatedSpellingHeadphonesRenderingModeBinauralAsWorldLocked) {
+  // There is an older spelling of the enum value, which automatically gets
+  // treated as world-locked.
+  const auto kExpectedHeadphonesRenderingModeBinauralWorldLocked =
+      RenderingConfig::kHeadphonesRenderingModeBinauralWorldLocked;
+  MixPresentationObuMetadatas mix_presentation_metadata = {};
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_headphones_rendering_mode(HEADPHONES_RENDERING_MODE_BINAURAL);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  EXPECT_EQ(generated_obus.front()
+                .sub_mixes_[0]
+                .audio_elements[0]
+                .rendering_config.headphones_rendering_mode,
+            kExpectedHeadphonesRenderingModeBinauralWorldLocked);
+}
+
+TEST(Generate, CopiesHeadphonesRenderingModeBinauralHeadLocked) {
+  const auto kExpectedHeadphonesRenderingModeBinauralHeadLocked =
+      RenderingConfig::kHeadphonesRenderingModeBinauralHeadLocked;
+  MixPresentationObuMetadatas mix_presentation_metadata = {};
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_headphones_rendering_mode(
+          HEADPHONES_RENDERING_MODE_BINAURAL_HEAD_LOCKED);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  EXPECT_EQ(generated_obus.front()
+                .sub_mixes_[0]
+                .audio_elements[0]
+                .rendering_config.headphones_rendering_mode,
+            kExpectedHeadphonesRenderingModeBinauralHeadLocked);
 }
 
 TEST(Generate, CopiesReservedHeadphonesRenderingMode3) {
@@ -175,7 +268,7 @@ TEST(Generate, CopiesReservedHeadphonesRenderingMode3) {
       ->set_headphones_rendering_mode(HEADPHONES_RENDERING_MODE_RESERVED_3);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -185,6 +278,490 @@ TEST(Generate, CopiesReservedHeadphonesRenderingMode3) {
             kExpectedHeadphonesRenderingMode3);
   EXPECT_TRUE(
       generated_rendering_config.rendering_config_extension_bytes.empty());
+}
+
+TEST(Generate, InvalidHeadphonesRenderingMode) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  auto* mix_presentation = mix_presentation_metadata.Add();
+  FillMixPresentationMetadata(mix_presentation);
+  mix_presentation->mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_headphones_rendering_mode(HEADPHONES_RENDERING_MODE_INVALID);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              Not(IsOk()));
+  EXPECT_TRUE(generated_obus.empty());
+}
+
+TEST(Generate, CopiesBinauralFilterProfileAmbient) {
+  const auto kExpectedBinauralFilterProfileAmbient =
+      RenderingConfig::kBinauralFilterProfileAmbient;
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_binaural_filter_profile(BINAURAL_FILTER_PROFILE_AMBIENT);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_EQ(generated_rendering_config.binaural_filter_profile,
+            kExpectedBinauralFilterProfileAmbient);
+  EXPECT_TRUE(
+      generated_rendering_config.rendering_config_extension_bytes.empty());
+}
+
+TEST(Generate, CopiesBinauralFilterProfileDirect) {
+  const auto kExpectedBinauralFilterProfileDirect =
+      RenderingConfig::kBinauralFilterProfileDirect;
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_binaural_filter_profile(BINAURAL_FILTER_PROFILE_DIRECT);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_EQ(generated_rendering_config.binaural_filter_profile,
+            kExpectedBinauralFilterProfileDirect);
+  EXPECT_TRUE(
+      generated_rendering_config.rendering_config_extension_bytes.empty());
+}
+
+TEST(Generate, CopiesBinauralFilterProfileReverberant) {
+  const auto kExpectedBinauralFilterProfileReverberant =
+      RenderingConfig::kBinauralFilterProfileReverberant;
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_binaural_filter_profile(BINAURAL_FILTER_PROFILE_REVERBERANT);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_EQ(generated_rendering_config.binaural_filter_profile,
+            kExpectedBinauralFilterProfileReverberant);
+  EXPECT_TRUE(
+      generated_rendering_config.rendering_config_extension_bytes.empty());
+}
+
+TEST(Generate, CopiesBinauralFilterProfileReserved3) {
+  const auto kExpectedBinauralFilterProfileReserved3 =
+      RenderingConfig::kBinauralFilterProfileReserved3;
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_binaural_filter_profile(BINAURAL_FILTER_PROFILE_RESERVED3);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_EQ(generated_rendering_config.binaural_filter_profile,
+            kExpectedBinauralFilterProfileReserved3);
+  EXPECT_TRUE(
+      generated_rendering_config.rendering_config_extension_bytes.empty());
+}
+
+TEST(Generate, DefaultsBinauralFilterProfileToAmbient) {
+  const auto kExpectedDefaultBinauralFilterProfile =
+      RenderingConfig::kBinauralFilterProfileAmbient;
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+
+  // Unset the `binaural_filter_profile`.
+  mix_presentation_metadata.at(0)
+      .mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->clear_binaural_filter_profile();
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+
+  // Even with the field in proto unset, expect the generated struct to
+  // have the default value for the field.
+  EXPECT_EQ(generated_rendering_config.binaural_filter_profile,
+            kExpectedDefaultBinauralFilterProfile);
+  EXPECT_TRUE(
+      generated_rendering_config.rendering_config_extension_bytes.empty());
+}
+
+TEST(Generate, InvalidBinauralFilterProfile) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  auto* mix_presentation = mix_presentation_metadata.Add();
+  FillMixPresentationMetadata(mix_presentation);
+  mix_presentation->mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->set_binaural_filter_profile(BINAURAL_FILTER_PROFILE_INVALID);
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              Not(IsOk()));
+  EXPECT_TRUE(generated_obus.empty());
+}
+
+TEST(Generate, CopiesRenderingConfigWithPolarParamDefinition) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& first_rendering_config = *mix_presentation_metadata.at(0)
+                                      .mutable_sub_mixes(0)
+                                      ->mutable_audio_elements(0)
+                                      ->mutable_rendering_config();
+  first_rendering_config.set_headphones_rendering_mode(
+      HEADPHONES_RENDERING_MODE_RESERVED_3);
+  using iamf_tools_cli_proto::PARAM_DEFINITION_TYPE_POLAR;
+  auto& polar_param_definition =
+      *first_rendering_config.add_rendering_config_param_definitions();
+  polar_param_definition.set_param_definition_type(PARAM_DEFINITION_TYPE_POLAR);
+  auto& polar_param_definition_proto =
+      *polar_param_definition.mutable_polar_param_definition();
+  polar_param_definition_proto.mutable_param_definition()->set_parameter_id(1);
+  polar_param_definition_proto.mutable_param_definition()->set_parameter_rate(
+      16000);
+  polar_param_definition_proto.mutable_param_definition()
+      ->set_param_definition_mode(1);
+  polar_param_definition_proto.mutable_param_definition()->set_duration(1);
+  polar_param_definition_proto.mutable_param_definition()
+      ->set_constant_subblock_duration(true);
+  polar_param_definition_proto.set_default_azimuth(1);
+  polar_param_definition_proto.set_default_elevation(2);
+  polar_param_definition_proto.set_default_distance(3);
+
+  PolarParamDefinition expected_polar_param_definition;
+  expected_polar_param_definition.parameter_id_ = 1;
+  expected_polar_param_definition.parameter_rate_ = 16000;
+  expected_polar_param_definition.param_definition_mode_ = 1;
+  expected_polar_param_definition.duration_ = 1;
+  expected_polar_param_definition.constant_subblock_duration_ = true;
+  expected_polar_param_definition.default_azimuth_ = 1;
+  expected_polar_param_definition.default_elevation_ = 2;
+  expected_polar_param_definition.default_distance_ = 3;
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_THAT(generated_rendering_config.rendering_config_param_definitions,
+              testing::SizeIs(1));
+  EXPECT_EQ(generated_rendering_config.rendering_config_param_definitions[0],
+            RenderingConfigParamDefinition::Create(
+                expected_polar_param_definition, {}));
+}
+
+TEST(Generate, CopiesRenderingConfigWithCart8ParamDefinition) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& first_rendering_config = *mix_presentation_metadata.at(0)
+                                      .mutable_sub_mixes(0)
+                                      ->mutable_audio_elements(0)
+                                      ->mutable_rendering_config();
+  first_rendering_config.set_headphones_rendering_mode(
+      HEADPHONES_RENDERING_MODE_RESERVED_3);
+  using iamf_tools_cli_proto::PARAM_DEFINITION_TYPE_CART_8;
+  auto& cart8_param_definition =
+      *first_rendering_config.add_rendering_config_param_definitions();
+  cart8_param_definition.set_param_definition_type(
+      PARAM_DEFINITION_TYPE_CART_8);
+  auto& cart8_param_definition_proto =
+      *cart8_param_definition.mutable_cart8_param_definition();
+  cart8_param_definition_proto.mutable_param_definition()->set_parameter_id(1);
+  cart8_param_definition_proto.mutable_param_definition()->set_parameter_rate(
+      16000);
+  cart8_param_definition_proto.mutable_param_definition()
+      ->set_param_definition_mode(1);
+  cart8_param_definition_proto.mutable_param_definition()->set_duration(1);
+  cart8_param_definition_proto.mutable_param_definition()
+      ->set_constant_subblock_duration(true);
+  cart8_param_definition_proto.set_default_x(1);
+  cart8_param_definition_proto.set_default_y(2);
+  cart8_param_definition_proto.set_default_z(3);
+
+  Cart8ParamDefinition expected_cart8_param_definition;
+  expected_cart8_param_definition.parameter_id_ = 1;
+  expected_cart8_param_definition.parameter_rate_ = 16000;
+  expected_cart8_param_definition.param_definition_mode_ = 1;
+  expected_cart8_param_definition.duration_ = 1;
+  expected_cart8_param_definition.constant_subblock_duration_ = true;
+  expected_cart8_param_definition.default_x_ = 1;
+  expected_cart8_param_definition.default_y_ = 2;
+  expected_cart8_param_definition.default_z_ = 3;
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_THAT(generated_rendering_config.rendering_config_param_definitions,
+              testing::SizeIs(1));
+  EXPECT_EQ(generated_rendering_config.rendering_config_param_definitions[0],
+            RenderingConfigParamDefinition::Create(
+                expected_cart8_param_definition, {}));
+}
+
+TEST(Generate, CopiesRenderingConfigWithCart16ParamDefinition) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& first_rendering_config = *mix_presentation_metadata.at(0)
+                                      .mutable_sub_mixes(0)
+                                      ->mutable_audio_elements(0)
+                                      ->mutable_rendering_config();
+  first_rendering_config.set_headphones_rendering_mode(
+      HEADPHONES_RENDERING_MODE_RESERVED_3);
+  using iamf_tools_cli_proto::PARAM_DEFINITION_TYPE_CART_16;
+  auto& cart16_param_definition =
+      *first_rendering_config.add_rendering_config_param_definitions();
+  cart16_param_definition.set_param_definition_type(
+      PARAM_DEFINITION_TYPE_CART_16);
+  auto& cart16_param_definition_proto =
+      *cart16_param_definition.mutable_cart16_param_definition();
+  cart16_param_definition_proto.mutable_param_definition()->set_parameter_id(1);
+  cart16_param_definition_proto.mutable_param_definition()->set_parameter_rate(
+      16000);
+  cart16_param_definition_proto.mutable_param_definition()
+      ->set_param_definition_mode(1);
+  cart16_param_definition_proto.mutable_param_definition()->set_duration(1);
+  cart16_param_definition_proto.mutable_param_definition()
+      ->set_constant_subblock_duration(true);
+  cart16_param_definition_proto.set_default_x(1);
+  cart16_param_definition_proto.set_default_y(2);
+  cart16_param_definition_proto.set_default_z(3);
+
+  Cart16ParamDefinition expected_cart16_param_definition;
+  expected_cart16_param_definition.parameter_id_ = 1;
+  expected_cart16_param_definition.parameter_rate_ = 16000;
+  expected_cart16_param_definition.param_definition_mode_ = 1;
+  expected_cart16_param_definition.duration_ = 1;
+  expected_cart16_param_definition.constant_subblock_duration_ = true;
+  expected_cart16_param_definition.default_x_ = 1;
+  expected_cart16_param_definition.default_y_ = 2;
+  expected_cart16_param_definition.default_z_ = 3;
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_THAT(generated_rendering_config.rendering_config_param_definitions,
+              testing::SizeIs(1));
+  EXPECT_EQ(generated_rendering_config.rendering_config_param_definitions[0],
+            RenderingConfigParamDefinition::Create(
+                expected_cart16_param_definition, {}));
+}
+
+TEST(Generate, CopiesRenderingConfigWithDualPolarParamDefinition) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& first_rendering_config = *mix_presentation_metadata.at(0)
+                                      .mutable_sub_mixes(0)
+                                      ->mutable_audio_elements(0)
+                                      ->mutable_rendering_config();
+  first_rendering_config.set_headphones_rendering_mode(
+      HEADPHONES_RENDERING_MODE_RESERVED_3);
+  using iamf_tools_cli_proto::PARAM_DEFINITION_TYPE_DUAL_POLAR;
+  auto& dual_polar_param_definition =
+      *first_rendering_config.add_rendering_config_param_definitions();
+  dual_polar_param_definition.set_param_definition_type(
+      PARAM_DEFINITION_TYPE_DUAL_POLAR);
+  auto& dual_polar_param_definition_proto =
+      *dual_polar_param_definition.mutable_dual_polar_param_definition();
+  dual_polar_param_definition_proto.mutable_param_definition()
+      ->set_parameter_id(1);
+  dual_polar_param_definition_proto.mutable_param_definition()
+      ->set_parameter_rate(16000);
+  dual_polar_param_definition_proto.mutable_param_definition()
+      ->set_param_definition_mode(1);
+  dual_polar_param_definition_proto.mutable_param_definition()->set_duration(1);
+  dual_polar_param_definition_proto.mutable_param_definition()
+      ->set_constant_subblock_duration(true);
+  dual_polar_param_definition_proto.set_default_first_azimuth(1);
+  dual_polar_param_definition_proto.set_default_first_elevation(2);
+  dual_polar_param_definition_proto.set_default_first_distance(3);
+  dual_polar_param_definition_proto.set_default_second_azimuth(4);
+  dual_polar_param_definition_proto.set_default_second_elevation(5);
+  dual_polar_param_definition_proto.set_default_second_distance(6);
+
+  DualPolarParamDefinition expected_dual_polar_param_definition;
+  expected_dual_polar_param_definition.parameter_id_ = 1;
+  expected_dual_polar_param_definition.parameter_rate_ = 16000;
+  expected_dual_polar_param_definition.param_definition_mode_ = 1;
+  expected_dual_polar_param_definition.duration_ = 1;
+  expected_dual_polar_param_definition.constant_subblock_duration_ = true;
+  expected_dual_polar_param_definition.default_first_azimuth_ = 1;
+  expected_dual_polar_param_definition.default_first_elevation_ = 2;
+  expected_dual_polar_param_definition.default_first_distance_ = 3;
+  expected_dual_polar_param_definition.default_second_azimuth_ = 4;
+  expected_dual_polar_param_definition.default_second_elevation_ = 5;
+  expected_dual_polar_param_definition.default_second_distance_ = 6;
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_THAT(generated_rendering_config.rendering_config_param_definitions,
+              testing::SizeIs(1));
+  EXPECT_EQ(generated_rendering_config.rendering_config_param_definitions[0],
+            RenderingConfigParamDefinition::Create(
+                expected_dual_polar_param_definition, {}));
+}
+
+TEST(Generate, CopiesRenderingConfigWithDualCart8ParamDefinition) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& first_rendering_config = *mix_presentation_metadata.at(0)
+                                      .mutable_sub_mixes(0)
+                                      ->mutable_audio_elements(0)
+                                      ->mutable_rendering_config();
+  first_rendering_config.set_headphones_rendering_mode(
+      HEADPHONES_RENDERING_MODE_RESERVED_3);
+  using iamf_tools_cli_proto::PARAM_DEFINITION_TYPE_DUAL_CART_8;
+  auto& dual_cart8_param_definition =
+      *first_rendering_config.add_rendering_config_param_definitions();
+  dual_cart8_param_definition.set_param_definition_type(
+      PARAM_DEFINITION_TYPE_DUAL_CART_8);
+  auto& dual_cart8_param_definition_proto =
+      *dual_cart8_param_definition.mutable_dual_cart8_param_definition();
+  dual_cart8_param_definition_proto.mutable_param_definition()
+      ->set_parameter_id(1);
+  dual_cart8_param_definition_proto.mutable_param_definition()
+      ->set_parameter_rate(16000);
+  dual_cart8_param_definition_proto.mutable_param_definition()
+      ->set_param_definition_mode(1);
+  dual_cart8_param_definition_proto.mutable_param_definition()->set_duration(1);
+  dual_cart8_param_definition_proto.mutable_param_definition()
+      ->set_constant_subblock_duration(true);
+  dual_cart8_param_definition_proto.set_default_first_x(1);
+  dual_cart8_param_definition_proto.set_default_first_y(2);
+  dual_cart8_param_definition_proto.set_default_first_z(3);
+  dual_cart8_param_definition_proto.set_default_second_x(4);
+  dual_cart8_param_definition_proto.set_default_second_y(5);
+  dual_cart8_param_definition_proto.set_default_second_z(6);
+
+  DualCart8ParamDefinition expected_dual_cart8_param_definition;
+  expected_dual_cart8_param_definition.parameter_id_ = 1;
+  expected_dual_cart8_param_definition.parameter_rate_ = 16000;
+  expected_dual_cart8_param_definition.param_definition_mode_ = 1;
+  expected_dual_cart8_param_definition.duration_ = 1;
+  expected_dual_cart8_param_definition.constant_subblock_duration_ = true;
+  expected_dual_cart8_param_definition.default_first_x_ = 1;
+  expected_dual_cart8_param_definition.default_first_y_ = 2;
+  expected_dual_cart8_param_definition.default_first_z_ = 3;
+  expected_dual_cart8_param_definition.default_second_x_ = 4;
+  expected_dual_cart8_param_definition.default_second_y_ = 5;
+  expected_dual_cart8_param_definition.default_second_z_ = 6;
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_THAT(generated_rendering_config.rendering_config_param_definitions,
+              testing::SizeIs(1));
+  EXPECT_EQ(generated_rendering_config.rendering_config_param_definitions[0],
+            RenderingConfigParamDefinition::Create(
+                expected_dual_cart8_param_definition, {}));
+}
+
+TEST(Generate, CopiesRenderingConfigWithDualCart16ParamDefinition) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& first_rendering_config = *mix_presentation_metadata.at(0)
+                                      .mutable_sub_mixes(0)
+                                      ->mutable_audio_elements(0)
+                                      ->mutable_rendering_config();
+  first_rendering_config.set_headphones_rendering_mode(
+      HEADPHONES_RENDERING_MODE_RESERVED_3);
+  using iamf_tools_cli_proto::PARAM_DEFINITION_TYPE_DUAL_CART_16;
+  auto& dual_cart16_param_definition =
+      *first_rendering_config.add_rendering_config_param_definitions();
+  dual_cart16_param_definition.set_param_definition_type(
+      PARAM_DEFINITION_TYPE_DUAL_CART_16);
+  auto& dual_cart16_param_definition_proto =
+      *dual_cart16_param_definition.mutable_dual_cart16_param_definition();
+  dual_cart16_param_definition_proto.mutable_param_definition()
+      ->set_parameter_id(1);
+  dual_cart16_param_definition_proto.mutable_param_definition()
+      ->set_parameter_rate(16000);
+  dual_cart16_param_definition_proto.mutable_param_definition()
+      ->set_param_definition_mode(1);
+  dual_cart16_param_definition_proto.mutable_param_definition()->set_duration(
+      1);
+  dual_cart16_param_definition_proto.mutable_param_definition()
+      ->set_constant_subblock_duration(true);
+  dual_cart16_param_definition_proto.set_default_first_x(1);
+  dual_cart16_param_definition_proto.set_default_first_y(2);
+  dual_cart16_param_definition_proto.set_default_first_z(3);
+  dual_cart16_param_definition_proto.set_default_second_x(4);
+  dual_cart16_param_definition_proto.set_default_second_y(5);
+  dual_cart16_param_definition_proto.set_default_second_z(6);
+
+  DualCart16ParamDefinition expected_dual_cart16_param_definition;
+  expected_dual_cart16_param_definition.parameter_id_ = 1;
+  expected_dual_cart16_param_definition.parameter_rate_ = 16000;
+  expected_dual_cart16_param_definition.param_definition_mode_ = 1;
+  expected_dual_cart16_param_definition.duration_ = 1;
+  expected_dual_cart16_param_definition.constant_subblock_duration_ = true;
+  expected_dual_cart16_param_definition.default_first_x_ = 1;
+  expected_dual_cart16_param_definition.default_first_y_ = 2;
+  expected_dual_cart16_param_definition.default_first_z_ = 3;
+  expected_dual_cart16_param_definition.default_second_x_ = 4;
+  expected_dual_cart16_param_definition.default_second_y_ = 5;
+  expected_dual_cart16_param_definition.default_second_z_ = 6;
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_THAT(generated_rendering_config.rendering_config_param_definitions,
+              testing::SizeIs(1));
+  EXPECT_EQ(generated_rendering_config.rendering_config_param_definitions[0],
+            RenderingConfigParamDefinition::Create(
+                expected_dual_cart16_param_definition, {}));
 }
 
 TEST(Generate, CopiesRenderingConfigExtension) {
@@ -201,7 +778,7 @@ TEST(Generate, CopiesRenderingConfigExtension) {
       'e', 'x', 't', 'r', 'a'};
 
   MixPresentationGenerator generator(mix_presentation_metadata);
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -224,7 +801,7 @@ TEST(Generate, IgnoresDeprecatedRenderingConfigExtensionSize) {
   first_rendering_config.set_rendering_config_extension_size(kMismatchedSize);
   first_rendering_config.set_rendering_config_extension_bytes("extra");
   MixPresentationGenerator generator(mix_presentation_metadata);
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
 
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
@@ -248,7 +825,7 @@ TEST(Generate, CopiesNoAnnotations) {
 
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -258,49 +835,6 @@ TEST(Generate, CopiesNoAnnotations) {
   EXPECT_TRUE(first_obu.sub_mixes_[0]
                   .audio_elements[0]
                   .localized_element_annotations.empty());
-}
-
-TEST(Generate, CopiesDeprecatedAnnotations) {
-  const std::vector<std::string> kAnnotationsLanguage = {"en-us", "en-gb"};
-  const std::vector<std::string> kLocalizedPresentationAnnotations = {
-      "US Label", "GB Label"};
-  const std::vector<std::string> kAudioElementLocalizedElementAnnotations = {
-      "US AE Label", "GB AE Label"};
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  FillMixPresentationMetadata(mix_presentation_metadata.Add());
-  auto& mix_presentation = mix_presentation_metadata.at(0);
-  mix_presentation.mutable_language_labels()->Add(kAnnotationsLanguage.begin(),
-                                                  kAnnotationsLanguage.end());
-  *mix_presentation.mutable_mix_presentation_annotations_array()
-       ->Add()
-       ->mutable_mix_presentation_friendly_label() =
-      kLocalizedPresentationAnnotations[0];
-  *mix_presentation.mutable_mix_presentation_annotations_array()
-       ->Add()
-       ->mutable_mix_presentation_friendly_label() =
-      kLocalizedPresentationAnnotations[1];
-  auto* first_element_annotations_array =
-      mix_presentation.mutable_sub_mixes(0)
-          ->mutable_audio_elements(0)
-          ->mutable_mix_presentation_element_annotations_array();
-  first_element_annotations_array->Add()->set_audio_element_friendly_label(
-      kAudioElementLocalizedElementAnnotations[0]);
-  first_element_annotations_array->Add()->set_audio_element_friendly_label(
-      kAudioElementLocalizedElementAnnotations[1]);
-
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  const auto& first_obu = generated_obus.front();
-  EXPECT_EQ(first_obu.GetAnnotationsLanguage(), kAnnotationsLanguage);
-  EXPECT_EQ(first_obu.GetLocalizedPresentationAnnotations(),
-            kLocalizedPresentationAnnotations);
-  EXPECT_EQ(
-      first_obu.sub_mixes_[0].audio_elements[0].localized_element_annotations,
-      kAudioElementLocalizedElementAnnotations);
 }
 
 TEST(Generate, CopiesAnnotations) {
@@ -325,53 +859,7 @@ TEST(Generate, CopiesAnnotations) {
 
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  const auto& first_obu = generated_obus.front();
-  EXPECT_EQ(first_obu.GetAnnotationsLanguage(), kAnnotationsLanguage);
-  EXPECT_EQ(first_obu.GetLocalizedPresentationAnnotations(),
-            kLocalizedPresentationAnnotations);
-  EXPECT_EQ(
-      first_obu.sub_mixes_[0].audio_elements[0].localized_element_annotations,
-      kAudioElementLocalizedElementAnnotations);
-}
-
-TEST(Generate, NonDeprecatedAnnotationsTakePrecedence) {
-  const std::vector<std::string> kDeprecatedAnnotations = {"Deprecated"};
-  const std::vector<std::string> kAnnotationsLanguage = {"en-us"};
-  const std::vector<std::string> kLocalizedPresentationAnnotations = {
-      "US Label"};
-  const std::vector<std::string> kAudioElementLocalizedElementAnnotations = {
-      "US AE Label"};
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  FillMixPresentationMetadata(mix_presentation_metadata.Add());
-  auto& mix_presentation = mix_presentation_metadata.at(0);
-  mix_presentation.mutable_annotations_language()->Add(
-      kAnnotationsLanguage.begin(), kAnnotationsLanguage.end());
-  mix_presentation.mutable_localized_presentation_annotations()->Add(
-      kLocalizedPresentationAnnotations.begin(),
-      kLocalizedPresentationAnnotations.end());
-  mix_presentation.mutable_sub_mixes(0)
-      ->mutable_audio_elements(0)
-      ->mutable_localized_element_annotations()
-      ->Add(kAudioElementLocalizedElementAnnotations.begin(),
-            kAudioElementLocalizedElementAnnotations.end());
-  mix_presentation.mutable_language_labels()->Add(
-      kDeprecatedAnnotations.begin(), kDeprecatedAnnotations.end());
-  *mix_presentation.mutable_mix_presentation_annotations_array()
-       ->Add()
-       ->mutable_mix_presentation_friendly_label() = kDeprecatedAnnotations[0];
-  *mix_presentation.mutable_sub_mixes(0)
-       ->mutable_audio_elements(0)
-       ->mutable_mix_presentation_element_annotations_array()
-       ->Add()
-       ->mutable_audio_element_friendly_label() = kDeprecatedAnnotations[0];
-
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -392,7 +880,7 @@ TEST(Generate, IgnoresDeprecatedCountLabel) {
   mix_presentation_metadata.at(0).set_count_label(kMassiveCountLabel);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
   ASSERT_FALSE(generated_obus.empty());
@@ -430,7 +918,7 @@ TEST(Generate, InvalidWhenNumberOfAnnotationsLanguageIsInconsistent) {
                                              mix_presentation);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               Not(IsOk()));
   EXPECT_TRUE(generated_obus.empty());
@@ -445,7 +933,7 @@ TEST(Generate,
       {}, {"localized presentation annotation 1"}, {}, mix_presentation);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               Not(IsOk()));
   EXPECT_TRUE(generated_obus.empty());
@@ -459,7 +947,7 @@ TEST(Generate, InvalidWhenNumberOfLocalizedElementAnnotationsIsInconsistent) {
       {}, {}, {"localized element annotation 1"}, mix_presentation);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               Not(IsOk()));
   EXPECT_TRUE(generated_obus.empty());
@@ -473,33 +961,12 @@ TEST(Generate, CopiesMixPresentationTagsWithZeroTags) {
 
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   // We must avoid appending the build information tag, to exercise the "zero
   // tags" case.
   EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
               IsOk());
 
-  const auto& first_obu = generated_obus.front();
-  ASSERT_TRUE(first_obu.mix_presentation_tags_.has_value());
-  EXPECT_TRUE(first_obu.mix_presentation_tags_->tags.empty());
-}
-
-TEST(Generate, IgnoresDeprecatedNumTags) {
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  FillMixPresentationMetadata(mix_presentation_metadata.Add());
-  auto& mix_presentation = mix_presentation_metadata.at(0);
-  mix_presentation.set_include_mix_presentation_tags(true);
-  constexpr uint32_t kIncorrectIgnoredNumTags = 1;
-  mix_presentation.mutable_mix_presentation_tags()->set_num_tags(
-      kIncorrectIgnoredNumTags);
-
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
-              IsOk());
-
-  // Ok safely ignore the deprecated `num_tags` field.
   const auto& first_obu = generated_obus.front();
   ASSERT_TRUE(first_obu.mix_presentation_tags_.has_value());
   EXPECT_TRUE(first_obu.mix_presentation_tags_->tags.empty());
@@ -519,7 +986,7 @@ TEST(Generate, ReturnsErrorIfUserSpecifies256TagsWithoutBuildInformation) {
 
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
               Not(IsOk()));
   EXPECT_TRUE(generated_obus.empty());
@@ -541,7 +1008,7 @@ TEST(Generate, ReturnsErrorIfUserSpecifies255TagsWithoutBuildInformation) {
 
   // It would be OK to generate 255 tags, but the build information tag pushes
   // the final count over the limit.
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               Not(IsOk()));
   EXPECT_TRUE(generated_obus.empty());
@@ -563,7 +1030,7 @@ TEST(Generate, CopiesDuplicateContentLanguageTags) {
 
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
               IsOk());
 
@@ -593,7 +1060,7 @@ TEST(
 
   // To exercise the "absent" tags case, we must avoid appending the build
   // information tag.
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
               IsOk());
 
@@ -622,7 +1089,7 @@ TEST_P(MixPresentationTagsPresenceTest, MixPresentationTagsArePresentOrAbsent) {
       test_case.include_mix_presentation_tags);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(test_case.append_build_information_tag,
                                  generated_obus),
               IsOk());
@@ -687,6 +1154,90 @@ INSTANTIATE_TEST_SUITE_P(
              .expect_build_information_tag_to_be_present = true,
          }}));
 
+TEST(Generate, CopiesOptionalFields) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& mix_presentation = mix_presentation_metadata.at(0);
+  mix_presentation.set_include_mix_presentation_tags(true);
+
+  // Set the flag in the header.
+  mix_presentation.mutable_obu_header()->set_obu_trimming_status_flag(true);
+  auto& optional_fields = *mix_presentation.mutable_optional_fields();
+  optional_fields.set_preferred_loudspeaker_renderer(
+      iamf_tools_cli_proto::PREFERRED_LOUDSPEAKER_RENDERER_NONE);
+  optional_fields.set_preferred_binaural_renderer(
+      iamf_tools_cli_proto::PREFERRED_BINAURAL_RENDERER_NONE);
+
+  // Three remaining bytes.
+  *optional_fields.mutable_optional_fields_remaining_bytes() = {'o', 'p', 't'};
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  // We must avoid appending the build information tag, to exercise the "zero
+  // tags" case.
+  EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& first_obu = generated_obus.front();
+  ASSERT_TRUE(first_obu.optional_fields_.has_value());
+
+  // 3 remaining bytes + 2 preferred renderers = 5 bytes.
+  EXPECT_EQ(first_obu.optional_fields_->optional_fields_size, 5);
+}
+
+TEST(Generate, FailsWithMissingOptionalFields) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& mix_presentation = mix_presentation_metadata.at(0);
+  mix_presentation.set_include_mix_presentation_tags(true);
+
+  // The flag in the header indicates that there are optional fields but
+  // missing from the proto.
+  mix_presentation.mutable_obu_header()->set_obu_trimming_status_flag(true);
+  mix_presentation.clear_optional_fields();
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  // We must avoid appending the build information tag, to exercise the "zero
+  // tags" case.
+  EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
+              Not(IsOk()));
+  EXPECT_TRUE(generated_obus.empty());
+}
+
+TEST(Generate, FailsWithOptionalFieldsMissingMixPresentationTags) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  FillMixPresentationMetadata(mix_presentation_metadata.Add());
+  auto& mix_presentation = mix_presentation_metadata.at(0);
+
+  // Do not include mix presentation tags, which leads to failure.
+  mix_presentation.set_include_mix_presentation_tags(false);
+
+  // The flag in the header indicates that there are optional fields. This
+  // requires that the mix presentation tags are present too. It fails even
+  // if the optional fields are set in the proto.
+  mix_presentation.mutable_obu_header()->set_obu_trimming_status_flag(true);
+  auto& optional_fields = *mix_presentation.mutable_optional_fields();
+  optional_fields.set_preferred_loudspeaker_renderer(
+      iamf_tools_cli_proto::PREFERRED_LOUDSPEAKER_RENDERER_NONE);
+  optional_fields.set_preferred_binaural_renderer(
+      iamf_tools_cli_proto::PREFERRED_BINAURAL_RENDERER_NONE);
+
+  // Three remaining bytes.
+  *optional_fields.mutable_optional_fields_remaining_bytes() = {'o', 'p', 't'};
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  // We must avoid appending the build information tag, to exercise the "zero
+  // tags" case.
+  EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
+              Not(IsOk()));
+  EXPECT_TRUE(generated_obus.empty());
+}
+
 TEST(Generate, CopiesOutputMixGain) {
   MixPresentationObuMetadatas mix_presentation_metadata;
   FillMixPresentationMetadata(mix_presentation_metadata.Add());
@@ -696,7 +1247,7 @@ TEST(Generate, CopiesOutputMixGain) {
                                   ->mutable_output_mix_gain());
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -706,7 +1257,7 @@ TEST(Generate, CopiesOutputMixGain) {
   EXPECT_EQ(first_output_mix_gain.parameter_rate_, kCommonParameterRate);
   EXPECT_EQ(first_output_mix_gain.param_definition_mode_, kParamDefinitionMode);
   EXPECT_EQ(first_output_mix_gain.reserved_, kParamDefinitionReserved);
-  EXPECT_EQ(first_output_mix_gain.default_mix_gain_, kNonZeroMixGain);
+  EXPECT_EQ(first_output_mix_gain.default_mix_gain_.GetQ7_8(), kNonZeroMixGain);
 }
 
 TEST(Generate, CopiesElementMixGain) {
@@ -719,7 +1270,7 @@ TEST(Generate, CopiesElementMixGain) {
                                   ->mutable_element_mix_gain());
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -730,133 +1281,13 @@ TEST(Generate, CopiesElementMixGain) {
   EXPECT_EQ(first_element_mix_gain.param_definition_mode_,
             kParamDefinitionMode);
   EXPECT_EQ(first_element_mix_gain.reserved_, kParamDefinitionReserved);
-  EXPECT_EQ(first_element_mix_gain.default_mix_gain_, kNonZeroMixGain);
-}
-
-TEST(Generate, CopiesDeprecatedOutputMixConfig) {
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  FillMixPresentationMetadata(mix_presentation_metadata.Add());
-  mix_presentation_metadata.at(0).mutable_sub_mixes(0)->clear_output_mix_gain();
-  FillMixGainParamDefinition(kCommonParameterId, kNonZeroMixGain,
-                             *mix_presentation_metadata.at(0)
-                                  .mutable_sub_mixes(0)
-                                  ->mutable_output_mix_config()
-                                  ->mutable_output_mix_gain());
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  const auto& first_output_mix_gain =
-      generated_obus.front().sub_mixes_[0].output_mix_gain;
-  EXPECT_EQ(first_output_mix_gain.parameter_id_, kCommonParameterId);
-  EXPECT_EQ(first_output_mix_gain.parameter_rate_, kCommonParameterRate);
-  EXPECT_EQ(first_output_mix_gain.param_definition_mode_, kParamDefinitionMode);
-  EXPECT_EQ(first_output_mix_gain.reserved_, kParamDefinitionReserved);
-  EXPECT_EQ(first_output_mix_gain.default_mix_gain_, kNonZeroMixGain);
-}
-
-TEST(Generate, CopiesDeprecatedElementMixConfig) {
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  FillMixPresentationMetadata(mix_presentation_metadata.Add());
-  mix_presentation_metadata.at(0)
-      .mutable_sub_mixes(0)
-      ->mutable_audio_elements(0)
-      ->clear_element_mix_gain();
-  FillMixGainParamDefinition(kCommonParameterId, kNonZeroMixGain,
-                             *mix_presentation_metadata.at(0)
-                                  .mutable_sub_mixes(0)
-                                  ->mutable_audio_elements(0)
-                                  ->mutable_element_mix_config()
-                                  ->mutable_mix_gain());
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  const auto& first_element_mix_gain =
-      generated_obus.front().sub_mixes_[0].audio_elements[0].element_mix_gain;
-  EXPECT_EQ(first_element_mix_gain.parameter_id_, kCommonParameterId);
-  EXPECT_EQ(first_element_mix_gain.parameter_rate_, kCommonParameterRate);
-  EXPECT_EQ(first_element_mix_gain.param_definition_mode_,
-            kParamDefinitionMode);
-  EXPECT_EQ(first_element_mix_gain.reserved_, kParamDefinitionReserved);
-  EXPECT_EQ(first_element_mix_gain.default_mix_gain_, kNonZeroMixGain);
-}
-
-TEST(Generate, NonDeprecatedElementMixConfigTakesPrecedence) {
-  constexpr uint32_t kDeprecatedParameterId = 2000;
-  constexpr uint32_t kNonDeprecatedParameterId = 3000;
-  constexpr int16_t kDeprecatedElementMixGain = 100;
-  constexpr int16_t kNonDeprecatedElementMixGain = 200;
-
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  FillMixPresentationMetadata(mix_presentation_metadata.Add());
-  // When both the deprecated and non-deprecated element mix config are
-  // provided, the non-deprecated config takes precedence.
-  FillMixGainParamDefinition(kNonDeprecatedParameterId,
-                             kNonDeprecatedElementMixGain,
-                             *mix_presentation_metadata.at(0)
-                                  .mutable_sub_mixes(0)
-                                  ->mutable_audio_elements(0)
-                                  ->mutable_element_mix_gain());
-  FillMixGainParamDefinition(kDeprecatedParameterId, kDeprecatedElementMixGain,
-                             *mix_presentation_metadata.at(0)
-                                  .mutable_sub_mixes(0)
-                                  ->mutable_audio_elements(0)
-                                  ->mutable_element_mix_config()
-                                  ->mutable_mix_gain());
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  const auto& first_element_mix_gain =
-      generated_obus.front().sub_mixes_[0].audio_elements[0].element_mix_gain;
-  EXPECT_EQ(first_element_mix_gain.parameter_id_, kNonDeprecatedParameterId);
-  EXPECT_EQ(first_element_mix_gain.default_mix_gain_,
-            kNonDeprecatedElementMixGain);
-}
-
-TEST(Generate, NonDeprecatedOutputMixConfigTakesPrecedence) {
-  constexpr uint32_t kDeprecatedParameterId = 2000;
-  constexpr uint32_t kNonDeprecatedParameterId = 3000;
-  constexpr int16_t kDeprecatedElementMixGain = 100;
-  constexpr int16_t kNonDeprecatedElementMixGain = 200;
-
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  FillMixPresentationMetadata(mix_presentation_metadata.Add());
-  // When both the deprecated and non-deprecated element mix config are
-  // provided, the non-deprecated config takes precedence.
-  FillMixGainParamDefinition(kNonDeprecatedParameterId,
-                             kNonDeprecatedElementMixGain,
-                             *mix_presentation_metadata.at(0)
-                                  .mutable_sub_mixes(0)
-                                  ->mutable_output_mix_gain());
-  FillMixGainParamDefinition(kDeprecatedParameterId, kDeprecatedElementMixGain,
-                             *mix_presentation_metadata.at(0)
-                                  .mutable_sub_mixes(0)
-                                  ->mutable_output_mix_config()
-                                  ->mutable_output_mix_gain());
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  const auto& first_output_mix_gain =
-      generated_obus.front().sub_mixes_[0].output_mix_gain;
-  EXPECT_EQ(first_output_mix_gain.parameter_id_, kNonDeprecatedParameterId);
-  EXPECT_EQ(first_output_mix_gain.default_mix_gain_,
-            kNonDeprecatedElementMixGain);
+  EXPECT_EQ(first_element_mix_gain.default_mix_gain_.GetQ7_8(),
+            kNonZeroMixGain);
 }
 
 TEST(Generate, EmptyUserMetadataGeneratesNoObus) {
   MixPresentationGenerator generator(/*mix_presentation_metadata=*/{});
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
 
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
@@ -868,13 +1299,13 @@ TEST(Generate, SSConventionWithOneStereoAudioElement) {
   MixPresentationObuMetadatas mix_presentation_metadata;
   FillMixPresentationMetadata(mix_presentation_metadata.Add());
   // Prepare a matching expected OBU.
-  std::list<MixPresentationObu> expected_obus;
+  MixPresentationObus expected_obus;
   AddMixPresentationObuWithAudioElementIds(
       kMixPresentationId, {kAudioElementId}, kCommonParameterId,
       kCommonParameterRate, expected_obus);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
               IsOk());
 
@@ -891,99 +1322,12 @@ TEST(Generate, SupportsUtf8) {
       {"localized element annotation 1"}, mix_presentation);
 
   MixPresentationGenerator generator(mix_presentation_metadata);
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   ASSERT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
   EXPECT_EQ(generated_obus.back().GetLocalizedPresentationAnnotations(),
             std::vector<std::string>{kUtf8FourByteSequenceCode});
-}
-
-TEST(Generate, InvalidHeadphonesRenderingMode) {
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  auto* mix_presentation = mix_presentation_metadata.Add();
-  FillMixPresentationMetadata(mix_presentation);
-  mix_presentation->mutable_sub_mixes(0)
-      ->mutable_audio_elements(0)
-      ->mutable_rendering_config()
-      ->set_headphones_rendering_mode(
-          iamf_tools_cli_proto::HEADPHONES_RENDERING_MODE_INVALID);
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              Not(IsOk()));
-  EXPECT_TRUE(generated_obus.empty());
-}
-
-TEST(Generate, IgnoresDeprecatedNumSubMixes) {
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  auto* mix_presentation = mix_presentation_metadata.Add();
-  FillMixPresentationMetadata(mix_presentation);
-  // This test assumes the default metadata has one sub mix.
-  constexpr uint32_t kExpectedNumSubMixes = 1;
-  ASSERT_EQ(mix_presentation->sub_mixes_size(), kExpectedNumSubMixes);
-  // Include a strange value for the deprecated `num_sub_mixes` field.
-  constexpr uint32_t kIncorrectIgnoredNumSubMixes = 2;
-  mix_presentation->set_num_sub_mixes(kIncorrectIgnoredNumSubMixes);
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  // Regardless of the deprecated `num_layouts` field, the number of layouts is
-  // inferred the `layouts` array.
-  EXPECT_EQ(generated_obus.back().GetNumSubMixes(), kExpectedNumSubMixes);
-  EXPECT_EQ(generated_obus.back().sub_mixes_.size(), kExpectedNumSubMixes);
-}
-
-TEST(Generate, IgnoresDeprecatedNumAudioElements) {
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  auto* mix_presentation = mix_presentation_metadata.Add();
-  FillMixPresentationMetadata(mix_presentation);
-  // This test assumes the default metadata has one audio element.
-  constexpr uint32_t kExpectedNumAudioElements = 1;
-  ASSERT_EQ(mix_presentation->sub_mixes(0).audio_elements_size(),
-            kExpectedNumAudioElements);
-  // Include a strange value for the deprecated `num_audio_elements`.
-  constexpr uint32_t kIncorrectIgnoredNumAudioElements = 2;
-  mix_presentation->mutable_sub_mixes(0)->set_num_audio_elements(
-      kIncorrectIgnoredNumAudioElements);
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  // Regardless of the deprecated `num_audio_elements` field, the number of
-  // audio elements the `audio_elements` array.
-  EXPECT_EQ(generated_obus.back().sub_mixes_[0].audio_elements.size(),
-            kExpectedNumAudioElements);
-}
-
-TEST(Generate, IgnoresDeprecatedNumLayouts) {
-  MixPresentationObuMetadatas mix_presentation_metadata;
-  auto* mix_presentation = mix_presentation_metadata.Add();
-  FillMixPresentationMetadata(mix_presentation);
-  // This test assumes the default metadata has one layout.
-  constexpr uint32_t kExpectedNumLayouts = 1;
-  ASSERT_EQ(mix_presentation->sub_mixes(0).layouts().size(),
-            kExpectedNumLayouts);
-  // Include a strange value for the deprecated `num_layouts`.
-  constexpr uint32_t kIncorrectIgnoredNumLayouts = 2;
-  mix_presentation->mutable_sub_mixes(0)->set_num_layouts(
-      kIncorrectIgnoredNumLayouts);
-  MixPresentationGenerator generator(mix_presentation_metadata);
-
-  std::list<MixPresentationObu> generated_obus;
-  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
-              IsOk());
-
-  // Regardless of the deprecated `num_layouts` field, the number of layouts is
-  // inferred from the `layouts` array.
-  EXPECT_EQ(generated_obus.back().sub_mixes_[0].layouts.size(),
-            kExpectedNumLayouts);
 }
 
 TEST(Generate, CopiesUserLoudness) {
@@ -1004,7 +1348,7 @@ TEST(Generate, CopiesUserLoudness) {
 
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               IsOk());
 
@@ -1026,7 +1370,7 @@ TEST(Generate, InvalidLayoutType) {
       ->set_layout_type(iamf_tools_cli_proto::LAYOUT_TYPE_INVALID);
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
               Not(IsOk()));
   EXPECT_TRUE(generated_obus.empty());
@@ -1048,7 +1392,7 @@ TEST(Generate, ReservedLayoutWithOneStereoAudioElement) {
       mix_presentation->mutable_sub_mixes(0)->mutable_layouts(0)));
   MixPresentationGenerator generator(mix_presentation_metadata);
 
-  std::list<MixPresentationObu> generated_obus;
+  MixPresentationObus generated_obus;
   EXPECT_THAT(generator.Generate(kOmitBuildInformationTag, generated_obus),
               IsOk());
 
@@ -1079,9 +1423,9 @@ TEST(CopySoundSystem, InvalidSoundSystem) {
       iamf_tools_cli_proto::SOUND_SYSTEM_INVALID;
 
   LoudspeakersSsConventionLayout::SoundSystem output_sound_system;
-  EXPECT_FALSE(MixPresentationGenerator::CopySoundSystem(input_sound_system,
-                                                         output_sound_system)
-                   .ok());
+  EXPECT_THAT(MixPresentationGenerator::CopySoundSystem(input_sound_system,
+                                                        output_sound_system),
+              Not(IsOk()));
 }
 
 TEST(CopyInfoType, Zero) {
@@ -1121,21 +1465,6 @@ TEST(CopyInfoType, SeveralLoudnessTypes) {
   EXPECT_EQ(output_info_type, LoudnessInfo::kInfoTypeBitMask64 |
                                   LoudnessInfo::kAnchoredLoudness |
                                   LoudnessInfo::kTruePeak);
-}
-
-TEST(CopyInfoType, DeprecatedInfoTypeIsNotSupported) {
-  iamf_tools_cli_proto::LoudnessInfo user_loudness_info;
-
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        deprecated_info_type: 2  # Anchored Loudness.
-      )pb",
-      &user_loudness_info));
-
-  uint8_t unused_output_info_type;
-  EXPECT_FALSE(MixPresentationGenerator::CopyInfoType(user_loudness_info,
-                                                      unused_output_info_type)
-                   .ok());
 }
 
 TEST(CopyUserIntegratedLoudnessAndPeaks, WithoutTruePeak) {
@@ -1200,9 +1529,9 @@ TEST(CopyUserIntegratedLoudnessAndPeaks, ValidatesIntegratedLoudness) {
   // Configure `integrated_loudness` that cannot fit into an `int16_t`.
   user_loudness.set_integrated_loudness(std::numeric_limits<int16_t>::max() +
                                         1);
-  EXPECT_FALSE(MixPresentationGenerator::CopyUserIntegratedLoudnessAndPeaks(
-                   user_loudness, output_loudness)
-                   .ok());
+  EXPECT_THAT(MixPresentationGenerator::CopyUserIntegratedLoudnessAndPeaks(
+                  user_loudness, output_loudness),
+              Not(IsOk()));
 }
 
 TEST(CopyUserIntegratedLoudnessAndPeaks, ValidatesDigitalPeak) {
@@ -1214,9 +1543,9 @@ TEST(CopyUserIntegratedLoudnessAndPeaks, ValidatesDigitalPeak) {
   // Configure `digital_peak` that cannot fit into an `int16_t`.
   user_loudness.set_digital_peak(std::numeric_limits<int16_t>::min() - 1);
 
-  EXPECT_FALSE(MixPresentationGenerator::CopyUserIntegratedLoudnessAndPeaks(
-                   user_loudness, output_loudness)
-                   .ok());
+  EXPECT_THAT(MixPresentationGenerator::CopyUserIntegratedLoudnessAndPeaks(
+                  user_loudness, output_loudness),
+              Not(IsOk()));
 }
 
 TEST(CopyUserIntegratedLoudnessAndPeaks, ValidatesTruePeak) {
@@ -1229,9 +1558,9 @@ TEST(CopyUserIntegratedLoudnessAndPeaks, ValidatesTruePeak) {
   // Configure `true_peak` that cannot fit into an `int16_t`.
   user_loudness.set_true_peak(std::numeric_limits<int16_t>::max() + 1);
 
-  EXPECT_FALSE(MixPresentationGenerator::CopyUserIntegratedLoudnessAndPeaks(
-                   user_loudness, output_loudness)
-                   .ok());
+  EXPECT_THAT(MixPresentationGenerator::CopyUserIntegratedLoudnessAndPeaks(
+                  user_loudness, output_loudness),
+              Not(IsOk()));
 }
 
 TEST(CopyUserAnchoredLoudness, TwoAnchorElements) {
@@ -1264,22 +1593,6 @@ TEST(CopyUserAnchoredLoudness, TwoAnchorElements) {
   EXPECT_EQ(output_loudness.anchored_loudness, expected_output_loudness);
 }
 
-TEST(CopyUserAnchoredLoudness, IgnoresDeprecatedNumAnchoredLoudnessField) {
-  // Set up an anchored loudness which no anchor elements, but incorrectly
-  // claims there is one.
-  LoudnessInfo output_loudness = {.info_type = LoudnessInfo::kAnchoredLoudness};
-  iamf_tools_cli_proto::LoudnessInfo user_loudness;
-  user_loudness.mutable_anchored_loudness()->set_num_anchored_loudness(1);
-
-  EXPECT_THAT(MixPresentationGenerator::CopyUserAnchoredLoudness(
-                  user_loudness, output_loudness),
-              IsOk());
-
-  // Regardless of the deprecated `num_anchored_loudness` field, the number of
-  // anchor elements is inferred from the `anchor_elements` array.
-  EXPECT_TRUE(output_loudness.anchored_loudness.anchor_elements.empty());
-}
-
 TEST(CopyUserAnchoredLoudness, IllegalUnknownAnchorElementEnum) {
   // `info_type` must be configured as a prerequisite.
   LoudnessInfo output_loudness = {.info_type = LoudnessInfo::kAnchoredLoudness};
@@ -1294,9 +1607,23 @@ TEST(CopyUserAnchoredLoudness, IllegalUnknownAnchorElementEnum) {
       )pb",
       &user_loudness);
 
-  EXPECT_FALSE(MixPresentationGenerator::CopyUserAnchoredLoudness(
-                   user_loudness, output_loudness)
-                   .ok());
+  EXPECT_THAT(MixPresentationGenerator::CopyUserAnchoredLoudness(
+                  user_loudness, output_loudness),
+              Not(IsOk()));
+}
+
+TEST(CopyUserLayoutExtension, LiveLoudnessInfoType) {
+  // `info_type` must be configured as a prerequisite.
+  LoudnessInfo output_loudness = {.info_type = LoudnessInfo::kLive};
+
+  // Configure user data to copy in.
+  iamf_tools_cli_proto::LoudnessInfo user_loudness;
+  user_loudness.set_info_type_bytes("");
+
+  EXPECT_THAT(MixPresentationGenerator::CopyUserLayoutExtension(
+                  user_loudness, output_loudness),
+              IsOk());
+  EXPECT_TRUE(output_loudness.layout_extension.info_type_bytes.empty());
 }
 
 TEST(CopyUserLayoutExtension, AllInfoTypeExtensions) {
@@ -1317,7 +1644,8 @@ TEST(CopyUserLayoutExtension, AllInfoTypeExtensions) {
 
 TEST(CopyUserLayoutExtension, OneInfoTypeExtension) {
   // `info_type` must be configured as a prerequisite.
-  LoudnessInfo output_loudness = {.info_type = LoudnessInfo::kInfoTypeBitMask4};
+  LoudnessInfo output_loudness = {.info_type =
+                                      LoudnessInfo::kInfoTypeBitMask128};
 
   // Configure user data to copy in.
   iamf_tools_cli_proto::LoudnessInfo user_loudness;
@@ -1332,7 +1660,8 @@ TEST(CopyUserLayoutExtension, OneInfoTypeExtension) {
 
 TEST(CopyUserLayoutExtension, IgnoresDeprecatedInfoTypeSizeField) {
   // `info_type` must be configured as a prerequisite.
-  LoudnessInfo output_loudness = {.info_type = LoudnessInfo::kInfoTypeBitMask4};
+  LoudnessInfo output_loudness = {.info_type =
+                                      LoudnessInfo::kInfoTypeBitMask128};
 
   // Configure user data to copy in.
   iamf_tools_cli_proto::LoudnessInfo user_loudness;
@@ -1347,6 +1676,97 @@ TEST(CopyUserLayoutExtension, IgnoresDeprecatedInfoTypeSizeField) {
   // `info_type_bytes` field.
   EXPECT_EQ(output_loudness.layout_extension.info_type_bytes,
             std::vector<uint8_t>({'a', 'b', 'c'}));
+}
+
+TEST(Generate, CopiesRenderingConfigWithElementGainOffsetValueQ78) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  auto* first_mix_presentation_metadata = mix_presentation_metadata.Add();
+  FillMixPresentationMetadata(first_mix_presentation_metadata);
+  first_mix_presentation_metadata->mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->mutable_element_gain_offset_config()
+      ->mutable_value_type()
+      ->mutable_element_gain_offset()
+      ->set_q7_dot8(256);
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_EQ(generated_rendering_config.element_gain_offset_config,
+            ElementGainOffsetConfig::MakeValueType(
+                QFormatOrFloatingPoint::MakeFromQ7_8(256)));
+}
+
+TEST(Generate, CopiesRenderingConfigWithElementGainOffsetValueFloat) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  auto* first_mix_presentation_metadata = mix_presentation_metadata.Add();
+  FillMixPresentationMetadata(first_mix_presentation_metadata);
+  first_mix_presentation_metadata->mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->mutable_element_gain_offset_config()
+      ->mutable_value_type()
+      ->mutable_element_gain_offset()
+      ->set_floating_point(1.0);
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_EQ(generated_rendering_config.element_gain_offset_config,
+            ElementGainOffsetConfig::MakeValueType(
+                *QFormatOrFloatingPoint::CreateFromFloatingPoint(1.0)));
+}
+
+TEST(Generate, CopiesRenderingConfigWithElementGainOffsetRangeQ78) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  auto* first_mix_presentation_metadata = mix_presentation_metadata.Add();
+  FillMixPresentationMetadata(first_mix_presentation_metadata);
+  auto& range_type = *first_mix_presentation_metadata->mutable_sub_mixes(0)
+                          ->mutable_audio_elements(0)
+                          ->mutable_rendering_config()
+                          ->mutable_element_gain_offset_config()
+                          ->mutable_range_type();
+  range_type.mutable_default_element_gain_offset()->set_q7_dot8(256);
+  range_type.mutable_min_element_gain_offset()->set_q7_dot8(0);
+  range_type.mutable_max_element_gain_offset()->set_q7_dot8(512);
+
+  MixPresentationGenerator generator(mix_presentation_metadata);
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              IsOk());
+
+  const auto& generated_rendering_config =
+      generated_obus.front().sub_mixes_[0].audio_elements[0].rendering_config;
+  EXPECT_EQ(generated_rendering_config.element_gain_offset_config,
+            *ElementGainOffsetConfig::CreateRangeType(
+                QFormatOrFloatingPoint::MakeFromQ7_8(256),
+                QFormatOrFloatingPoint::MakeFromQ7_8(0),
+                QFormatOrFloatingPoint::MakeFromQ7_8(512)));
+}
+
+TEST(Generate, ElementGainOffsetConfigMustHaveValueOrRangeType) {
+  MixPresentationObuMetadatas mix_presentation_metadata;
+  auto* first_mix_presentation_metadata = mix_presentation_metadata.Add();
+  FillMixPresentationMetadata(first_mix_presentation_metadata);
+  // Create an `element_gain_offset_config` but do not fill in any fields.
+  first_mix_presentation_metadata->mutable_sub_mixes(0)
+      ->mutable_audio_elements(0)
+      ->mutable_rendering_config()
+      ->mutable_element_gain_offset_config();
+  MixPresentationGenerator generator(mix_presentation_metadata);
+
+  MixPresentationObus generated_obus;
+  EXPECT_THAT(generator.Generate(kAppendBuildInformationTag, generated_obus),
+              Not(IsOk()));
 }
 
 }  // namespace

@@ -14,11 +14,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "absl/log/absl_log.h"
 #include "absl/types/span.h"
 #include "iamf/common/utils/numeric_utils.h"
+#include "iamf/common/utils/validation_utils.h"
+#include "iamf/obu/decoder_config/flac_decoder_config.h"
 #include "iamf/obu/types.h"
 #include "include/FLAC/format.h"
 #include "include/FLAC/ordinals.h"
@@ -30,7 +33,7 @@ namespace flac_callbacks {
 
 namespace {
 using absl::MakeConstSpan;
-}
+}  // namespace
 
 FLAC__StreamDecoderReadStatus LibFlacReadCallback(
     const FLAC__StreamDecoder* /*decoder*/, FLAC__byte buffer[], size_t* bytes,
@@ -50,7 +53,7 @@ FLAC__StreamDecoderReadStatus LibFlacReadCallback(
     return FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
   }
 
-  for (int i = 0; i < encoded_frame_slice.size(); ++i) {
+  for (size_t i = 0; i < encoded_frame_slice.size(); ++i) {
     buffer[i] = encoded_frame_slice[i];
   }
   *bytes = encoded_frame_slice.size();
@@ -69,9 +72,19 @@ FLAC__StreamDecoderWriteStatus LibFlacWriteCallback(
     return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
   }
 
+  // Reject frames whose channel count does not match the expected count from
+  // the IAMF codec config.  Without this check, a crafted FLAC frame could
+  // claim more channels than the downstream pipeline is sized for.
+  if (frame->header.channels != libflac_callback_data->num_channels_) {
+    ABSL_LOG(ERROR) << "Frame channel count " << frame->header.channels
+                    << " does not match expected "
+                    << libflac_callback_data->num_channels_;
+    return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+  }
+
   auto& decoded_samples = libflac_callback_data->decoded_frame_;
   decoded_samples.resize(frame->header.channels);
-  for (int c = 0; c < frame->header.channels; ++c) {
+  for (uint32_t c = 0; c < frame->header.channels; ++c) {
     const FLAC__int32* const channel_buffer = buffer[c];
     auto& decoded_samples_for_channel = decoded_samples[c];
 
@@ -79,7 +92,17 @@ FLAC__StreamDecoderWriteStatus LibFlacWriteCallback(
     // But only fill in based on the actual number of samples in the frame.
     decoded_samples_for_channel.resize(
         libflac_callback_data->num_samples_per_channel_, 0);
-    for (int t = 0; t < frame->header.blocksize; ++t) {
+    auto status = ValidateInRange<uint32_t>(
+        frame->header.bits_per_sample,
+        {{FlacStreamInfoStrictConstraints::kMinBitsPerSample},
+         {FlacStreamInfoStrictConstraints::kMaxBitsPerSample}},
+        "bits_per_sample");
+    if (!status.ok()) {
+      ABSL_LOG(ERROR) << status;
+      return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    }
+
+    for (uint32_t t = 0; t < frame->header.blocksize; ++t) {
       decoded_samples_for_channel[t] =
           Int32ToNormalizedFloatingPoint<InternalSampleType>(
               channel_buffer[t] << (32 - frame->header.bits_per_sample));

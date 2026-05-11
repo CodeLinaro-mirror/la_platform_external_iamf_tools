@@ -66,7 +66,7 @@ class AudioElementRendererBase {
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   virtual absl::Status Finalize() {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     is_finalized_ = true;
     return absl::OkStatus();
   }
@@ -79,7 +79,7 @@ class AudioElementRendererBase {
    * \return `true` if the render is finalized. `false` otherwise.
    */
   virtual bool IsFinalized() const {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     return is_finalized_;
   }
 
@@ -91,14 +91,8 @@ class AudioElementRendererBase {
    * \param num_output_channels Number of output channels.
    */
   AudioElementRendererBase(absl::Span<const ChannelLabel::Label> ordered_labels,
-                           const size_t num_samples_per_frame,
-                           const size_t num_output_channels)
-      : ordered_labels_(ordered_labels.begin(), ordered_labels.end()),
-        num_samples_per_frame_(num_samples_per_frame),
-        num_output_channels_(num_output_channels),
-        samples_to_render_(ordered_labels_.size()),
-        rendered_samples_(num_output_channels),
-        kEmptyChannel(num_samples_per_frame_, 0.0) {}
+                           size_t num_samples_per_frame,
+                           size_t num_output_channels);
 
   /*!\brief Renders samples.
    *

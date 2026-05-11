@@ -17,12 +17,10 @@
 #include <utility>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "absl/log/absl_check.h"
 #include "absl/memory/memory.h"
 #include "absl/types/span.h"
 #include "benchmark/benchmark.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_decoder.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/codec/aac_encoder.h"
@@ -30,17 +28,24 @@
 #include "iamf/cli/codec/flac_encoder.h"
 #include "iamf/cli/codec/lpcm_encoder.h"
 #include "iamf/cli/codec/opus_encoder.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
+#include "iamf/obu/decoder_config/aac_decoder_config.h"
+#include "iamf/obu/substream_channel_count.h"
 #include "iamf/obu/types.h"
 #include "include/opus_defines.h"
 
 namespace iamf_tools {
 namespace {
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
 
 constexpr DecodedUleb128 kCodecConfigId = 57;
 constexpr uint32_t kSampleRate = 48000;
+constexpr AudioSpecificConfig::SampleFrequencyIndex kSampleFrequencyIndex =
+    AudioSpecificConfig::SampleFrequencyIndex::k48000;
 constexpr uint8_t kSampleSize = 16;
 constexpr int kOneChannel = 1;
 constexpr bool kValidateCodecDelay = true;
@@ -53,8 +58,9 @@ static std::unique_ptr<AacEncoder> CreateAacEncoder(
   aac_encoder_metadata.set_bitrate_mode(0);
   aac_encoder_metadata.set_enable_afterburner(true);
   aac_encoder_metadata.set_signaling_mode(2);
-  auto encoder = std::make_unique<AacEncoder>(aac_encoder_metadata,
-                                              codec_config, kOneChannel);
+  auto encoder =
+      std::make_unique<AacEncoder>(aac_encoder_metadata, codec_config,
+                                   SubstreamChannelCount::MakeSingular());
   return encoder;
 }
 
@@ -63,8 +69,9 @@ static std::unique_ptr<FlacEncoder> CreateFlacEncoder(
   // Encoder.
   iamf_tools_cli_proto::FlacEncoderMetadata flac_encoder_metadata;
   flac_encoder_metadata.set_compression_level(0);
-  auto encoder = std::make_unique<FlacEncoder>(flac_encoder_metadata,
-                                               codec_config, kOneChannel);
+  auto encoder =
+      std::make_unique<FlacEncoder>(flac_encoder_metadata, codec_config,
+                                    SubstreamChannelCount::MakeSingular());
   return encoder;
 }
 
@@ -77,28 +84,28 @@ static std::unique_ptr<OpusEncoder> CreateOpusEncoder(
           .libopus_application_mode = OPUS_APPLICATION_AUDIO,
           .target_substream_bitrate = 48000,
       },
-      codec_config, kOneChannel);
+      codec_config, SubstreamChannelCount::MakeSingular());
   return encoder;
 }
 
 static AudioFrameWithData PrepareEncodedAudioFrame(
-    const uint32_t num_samples_per_frame,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
+    const uint32_t num_samples_per_frame, CodecConfigsById& codec_config_obus,
     CodecConfig::CodecId codec_id_type) {
   std::unique_ptr<EncoderBase> encoder;
   if (codec_id_type == CodecConfig::kCodecIdAacLc) {
-    AddAacCodecConfig(kCodecConfigId, num_samples_per_frame, kSampleRate,
-                      codec_config_obus);
+    AddAacCodecConfig(kCodecConfigId, num_samples_per_frame,
+                      kSampleFrequencyIndex, codec_config_obus);
     encoder = CreateAacEncoder(codec_config_obus.at(kCodecConfigId));
   } else if (codec_id_type == CodecConfig::kCodecIdFlac) {
-    AddFlacCodecConfig(kCodecConfigId, num_samples_per_frame, kSampleRate,
-                       kSampleSize, codec_config_obus);
+    AddFlacCodecConfig(kCodecConfigId, num_samples_per_frame, kSampleSize,
+                       kSampleRate, codec_config_obus);
     encoder = CreateFlacEncoder(codec_config_obus.at(kCodecConfigId));
   } else if (codec_id_type == CodecConfig::kCodecIdLpcm) {
     AddLpcmCodecConfig(kCodecConfigId, num_samples_per_frame, kSampleSize,
                        kSampleRate, codec_config_obus);
-    encoder = std::make_unique<LpcmEncoder>(
-        codec_config_obus.at(kCodecConfigId), kOneChannel);
+    encoder =
+        std::make_unique<LpcmEncoder>(codec_config_obus.at(kCodecConfigId),
+                                      SubstreamChannelCount::MakeSingular());
   } else if (codec_id_type == CodecConfig::kCodecIdOpus) {
     AddOpusCodecConfig(kCodecConfigId, num_samples_per_frame, kSampleRate,
                        codec_config_obus);
@@ -111,7 +118,7 @@ static AudioFrameWithData PrepareEncodedAudioFrame(
   auto partial_audio_frame_with_data = absl::WrapUnique(new AudioFrameWithData{
       .obu = AudioFrameObu(
           {
-              .obu_trimming_status_flag = false,
+              .type_specific_flag = false,
               .num_samples_to_trim_at_end = 0,
               .num_samples_to_trim_at_start = 0,
           },
@@ -132,10 +139,9 @@ static AudioFrameWithData PrepareEncodedAudioFrame(
   return output_audio_frames.back();
 }
 
-static void InitAudioFrameDecoder(
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements,
-    AudioFrameDecoder& decoder) {
+static void InitAudioFrameDecoder(const CodecConfigsById& codec_config_obus,
+                                  AudioElementsById& audio_elements,
+                                  AudioFrameDecoder& decoder) {
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kAudioElementId, kCodecConfigId, {kSubstreamId}, codec_config_obus,
       audio_elements);
@@ -151,12 +157,12 @@ static void BM_DecodeForCodecId(const CodecConfig::CodecId codec_id_type,
                                 benchmark::State& state) {
   // Prepare the input, which is an encoded audio frame.
   const uint32_t num_samples_per_frame = state.range(0);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AudioFrameWithData audio_frame = PrepareEncodedAudioFrame(
       num_samples_per_frame, codec_config_obus, codec_id_type);
 
   // Prepare the audio frame decoder.
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  AudioElementsById audio_elements;
   AudioFrameDecoder decoder;
   InitAudioFrameDecoder(codec_config_obus, audio_elements, decoder);
 

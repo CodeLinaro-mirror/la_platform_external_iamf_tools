@@ -89,6 +89,11 @@ const Layout k3_1_2Layout = {
     .specific_layout =
         LoudspeakersSsConventionLayout{.sound_system = kSoundSystem11_2_3_0}};
 
+const Layout kSoundSystemH_9_10_3Layout = {
+    .layout_type = Layout::kLayoutTypeLoudspeakersSsConvention,
+    .specific_layout =
+        LoudspeakersSsConventionLayout{.sound_system = kSoundSystemH_9_10_3}};
+
 const ScalableChannelLayoutConfig kBinauralScalableChannelLayoutConfig = {
     .channel_audio_layer_configs = {{.loudspeaker_layout = kLayoutBinaural}}};
 const ScalableChannelLayoutConfig kStereoScalableChannelLayoutConfig = {
@@ -218,11 +223,81 @@ TEST(CreateFromScalableChannelLayoutConfig,
 }
 
 TEST(CreateFromScalableChannelLayoutConfig,
-     DoesNotSupportExpandedLayoutReserved13ToStereo) {
+     SupportsDownMixingExpanded10_2_9_3ToStereo) {
+  EXPECT_NE(AudioElementRendererChannelToChannel::
+                CreateFromScalableChannelLayoutConfig(
+                    GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                        ChannelAudioLayerConfig::kExpandedLayout10_2_9_3),
+                    kStereoLayout, kOneSamplePerFrame),
+            nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig,
+     SupportsExpandedLayoutLfePairToStereo) {
+  EXPECT_NE(AudioElementRendererChannelToChannel::
+                CreateFromScalableChannelLayoutConfig(
+                    GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                        ChannelAudioLayerConfig::kExpandedLayoutLfePair),
+                    kStereoLayout, kOneSamplePerFrame),
+            nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig,
+     SupportsExpandedLayoutBottom3ChToStereo) {
+  EXPECT_NE(AudioElementRendererChannelToChannel::
+                CreateFromScalableChannelLayoutConfig(
+                    GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                        ChannelAudioLayerConfig::kExpandedLayoutBottom3Ch),
+                    kStereoLayout, kOneSamplePerFrame),
+            nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig,
+     SupportsExpandedLayout7_1_5_4ChToStereo) {
+  EXPECT_NE(AudioElementRendererChannelToChannel::
+                CreateFromScalableChannelLayoutConfig(
+                    GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                        ChannelAudioLayerConfig::kExpandedLayout7_1_5_4Ch),
+                    kStereoLayout, kOneSamplePerFrame),
+            nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig,
+     SupportsExpandedLayoutBottom4ChToStereo) {
+  EXPECT_NE(AudioElementRendererChannelToChannel::
+                CreateFromScalableChannelLayoutConfig(
+                    GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                        ChannelAudioLayerConfig::kExpandedLayoutBottom4Ch),
+                    kStereoLayout, kOneSamplePerFrame),
+            nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig,
+     SupportsExpandedLayoutTop1ChToStereo) {
+  EXPECT_NE(AudioElementRendererChannelToChannel::
+                CreateFromScalableChannelLayoutConfig(
+                    GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                        ChannelAudioLayerConfig::kExpandedLayoutTop1Ch),
+                    kStereoLayout, kOneSamplePerFrame),
+            nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig,
+     SupportsExpandedLayoutTop5ChToStereo) {
+  EXPECT_NE(AudioElementRendererChannelToChannel::
+                CreateFromScalableChannelLayoutConfig(
+                    GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                        ChannelAudioLayerConfig::kExpandedLayoutTop5Ch),
+                    kStereoLayout, kOneSamplePerFrame),
+            nullptr);
+}
+
+TEST(CreateFromScalableChannelLayoutConfig,
+     DoesNotSupportExpandedLayoutReserved20ToStereo) {
   EXPECT_EQ(AudioElementRendererChannelToChannel::
                 CreateFromScalableChannelLayoutConfig(
                     GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
-                        ChannelAudioLayerConfig::kExpandedLayoutReserved13),
+                        ChannelAudioLayerConfig::kExpandedLayoutReserved20),
                     kStereoLayout, kOneSamplePerFrame),
             nullptr);
 }
@@ -440,6 +515,22 @@ TEST(RenderLabeledFrame, PassThroughLFE) {
               Pointwise(DoubleEq(), {kArbitrarySample1}));
 }
 
+TEST(RenderLabeledFrame, DropsLFEPairToStereo) {
+  auto renderer = AudioElementRendererChannelToChannel::
+      CreateFromScalableChannelLayoutConfig(
+          GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+              ChannelAudioLayerConfig::kExpandedLayoutLfePair),
+          kStereoLayout, kOneSamplePerFrame);
+
+  std::vector<std::vector<InternalSampleType>> rendered_samples;
+  RenderAndFlushExpectOk({.label_to_samples = {{kLFE, {kArbitrarySample1}},
+                                               {kLFE2, {kArbitrarySample2}}}},
+                         renderer.get(), rendered_samples);
+
+  EXPECT_THAT(rendered_samples[0], Pointwise(DoubleEq(), {0}));
+  EXPECT_THAT(rendered_samples[1], Pointwise(DoubleEq(), {0}));
+}
+
 TEST(RenderLabeledFrame, LFEPassesThroughFrom9_1_6) {
   constexpr InternalSampleType kLFESample = 1234.0;
   auto renderer = AudioElementRendererChannelToChannel::
@@ -631,6 +722,187 @@ INSTANTIATE_TEST_SUITE_P(
                {kTpBL, {kArbitrarySample5}},
                {kTpBR, {kArbitrarySample6}}},
           .output_layout = k3_1_2Layout}}));
+
+INSTANTIATE_TEST_SUITE_P(
+    ExpandedLayoutLfePairEquivalentTo10_2_9_3,
+    ExpandedLayoutAndRelatedLoudspeakerLayoutTest,
+    ::testing::ValuesIn<ExpandedLayoutAndRelatedLoudspeakerLayout>(
+        {{.expanded_layout = ChannelAudioLayerConfig::kExpandedLayoutLfePair,
+          .expanded_layout_labeled_frame = {{kLFE, {kArbitrarySample1}},
+                                            {kLFE2, {kArbitrarySample2}}},
+          .related_scalable_layout_config =
+              GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                  ChannelAudioLayerConfig::kExpandedLayout10_2_9_3),
+          .related_loudspeaker_layout_labeled_frame =
+              {
+                  {kFLc, {0}},
+                  {kFRc, {0}},
+                  {kFL, {0}},
+                  {kFR, {0}},
+                  {kSiL, {0}},
+                  {kSiR, {0}},
+                  {kBL, {0}},
+                  {kBR, {0}},
+                  {kTpFL, {0}},
+                  {kTpFR, {0}},
+                  {kTpSiL, {0}},
+                  {kTpSiR, {0}},
+                  {kTpBL, {0}},
+                  {kTpBR, {0}},
+                  {kTpFL, {0}},
+                  {kBtFL, {0}},
+                  {kBtFR, {0}},
+                  {kFC, {0}},
+                  {kBC, {0}},
+                  {kTpFC, {0}},
+                  {kTpC, {0}},
+                  {kTpBC, {0}},
+                  {kBtFC, {0}},
+                  {kLFE, {kArbitrarySample1}},
+                  {kLFE2, {kArbitrarySample2}},
+              },
+          .output_layout = k3_1_2Layout}}));
+
+INSTANTIATE_TEST_SUITE_P(
+    ExpandedLayoutBottom3ChEquivalentTo10_2_9_3,
+    ExpandedLayoutAndRelatedLoudspeakerLayoutTest,
+    ::testing::ValuesIn<ExpandedLayoutAndRelatedLoudspeakerLayout>(
+        {{.expanded_layout = ChannelAudioLayerConfig::kExpandedLayoutBottom3Ch,
+          .expanded_layout_labeled_frame = {{kBtFL, {kArbitrarySample1}},
+                                            {kBtFR, {kArbitrarySample2}},
+                                            {kBtFC, {kArbitrarySample3}}},
+          .related_scalable_layout_config =
+              GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                  ChannelAudioLayerConfig::kExpandedLayout10_2_9_3),
+          .related_loudspeaker_layout_labeled_frame =
+              {
+                  {kFLc, {0}},
+                  {kFRc, {0}},
+                  {kFL, {0}},
+                  {kFR, {0}},
+                  {kSiL, {0}},
+                  {kSiR, {0}},
+                  {kBL, {0}},
+                  {kBR, {0}},
+                  {kTpFL, {0}},
+                  {kTpFR, {0}},
+                  {kTpSiL, {0}},
+                  {kTpSiR, {0}},
+                  {kTpBL, {0}},
+                  {kTpBR, {0}},
+                  {kTpFL, {0}},
+                  {kBtFL, {kArbitrarySample1}},
+                  {kBtFR, {kArbitrarySample2}},
+                  {kFC, {0}},
+                  {kBC, {0}},
+                  {kTpFC, {0}},
+                  {kTpC, {0}},
+                  {kTpBC, {0}},
+                  {kBtFC, {kArbitrarySample3}},
+                  {kLFE, {0}},
+                  {kLFE2, {0}},
+              },
+          .output_layout = k3_1_2Layout}}));
+
+INSTANTIATE_TEST_SUITE_P(
+    ExpandedLayoutBottom4ChEquivalentTo7_1_5_4,
+    ExpandedLayoutAndRelatedLoudspeakerLayoutTest,
+    ::testing::ValuesIn<ExpandedLayoutAndRelatedLoudspeakerLayout>(
+        {{.expanded_layout = ChannelAudioLayerConfig::kExpandedLayoutBottom4Ch,
+          .expanded_layout_labeled_frame = {{kBtFL, {kArbitrarySample1}},
+                                            {kBtFR, {kArbitrarySample2}},
+                                            {kBtBL, {kArbitrarySample3}},
+                                            {kBtBR, {kArbitrarySample4}}},
+          .related_scalable_layout_config =
+              GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                  ChannelAudioLayerConfig::kExpandedLayout7_1_5_4Ch),
+          .related_loudspeaker_layout_labeled_frame =
+              {
+                  {kL7, {0}},
+                  {kR7, {0}},
+                  {kLss7, {0}},
+                  {kRss7, {0}},
+                  {kLrs7, {0}},
+                  {kRrs7, {0}},
+                  {kLtf4, {0}},
+                  {kRtf4, {0}},
+                  {kLtb4, {0}},
+                  {kRtb4, {0}},
+                  {kBtFL, {kArbitrarySample1}},
+                  {kBtFR, {kArbitrarySample2}},
+                  {kBtBL, {kArbitrarySample3}},
+                  {kBtBR, {kArbitrarySample4}},
+                  {kCentre, {0}},
+                  {kTpC, {0}},
+                  {kLFE, {0}},
+              },
+          .output_layout = k3_1_2Layout}}));
+
+INSTANTIATE_TEST_SUITE_P(
+    ExpandedLayoutTop1ChEquivalentTo7_1_5_4,
+    ExpandedLayoutAndRelatedLoudspeakerLayoutTest,
+    ::testing::ValuesIn<ExpandedLayoutAndRelatedLoudspeakerLayout>(
+        {{.expanded_layout = ChannelAudioLayerConfig::kExpandedLayoutTop1Ch,
+          .expanded_layout_labeled_frame = {{kTpC, {kArbitrarySample1}}},
+          .related_scalable_layout_config =
+              GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                  ChannelAudioLayerConfig::kExpandedLayout7_1_5_4Ch),
+          .related_loudspeaker_layout_labeled_frame =
+              {
+                  {kL7, {0}},
+                  {kR7, {0}},
+                  {kLss7, {0}},
+                  {kRss7, {0}},
+                  {kLrs7, {0}},
+                  {kRrs7, {0}},
+                  {kLtf4, {0}},
+                  {kRtf4, {0}},
+                  {kLtb4, {0}},
+                  {kRtb4, {0}},
+                  {kBtFL, {0}},
+                  {kBtFR, {0}},
+                  {kBtBL, {0}},
+                  {kBtBR, {0}},
+                  {kCentre, {0}},
+                  {kTpC, {kArbitrarySample1}},
+                  {kLFE, {0}},
+              },
+          .output_layout = k3_1_2Layout}}));
+
+INSTANTIATE_TEST_SUITE_P(
+    ExpandedLayoutTop5ChEquivalentTo7_1_5_4,
+    ExpandedLayoutAndRelatedLoudspeakerLayoutTest,
+    ::testing::ValuesIn<ExpandedLayoutAndRelatedLoudspeakerLayout>(
+        {{.expanded_layout = ChannelAudioLayerConfig::kExpandedLayoutTop5Ch,
+          .expanded_layout_labeled_frame = {{kLtf4, {kArbitrarySample1}},
+                                            {kRtf4, {kArbitrarySample2}},
+                                            {kLtb4, {kArbitrarySample3}},
+                                            {kRtb4, {kArbitrarySample4}},
+                                            {kTpC, {kArbitrarySample5}}},
+          .related_scalable_layout_config =
+              GetScalableChannelLayoutConfigForExpandedLayoutSoundSystem(
+                  ChannelAudioLayerConfig::kExpandedLayout7_1_5_4Ch),
+          .related_loudspeaker_layout_labeled_frame =
+              {
+                  {kL7, {0}},
+                  {kR7, {0}},
+                  {kLss7, {0}},
+                  {kRss7, {0}},
+                  {kLrs7, {0}},
+                  {kRrs7, {0}},
+                  {kLtf4, {kArbitrarySample1}},
+                  {kRtf4, {kArbitrarySample2}},
+                  {kLtb4, {kArbitrarySample3}},
+                  {kRtb4, {kArbitrarySample4}},
+                  {kBtFL, {0}},
+                  {kBtFR, {0}},
+                  {kBtBL, {0}},
+                  {kBtBR, {0}},
+                  {kCentre, {0}},
+                  {kTpC, {kArbitrarySample5}},
+                  {kLFE, {0}},
+              },
+          .output_layout = kSoundSystemH_9_10_3Layout}}));
 
 TEST(RenderLabeledFrame,
      StereoOutputIsSymmetricWhenInputIsLeftRightSymmetric9_1_6) {

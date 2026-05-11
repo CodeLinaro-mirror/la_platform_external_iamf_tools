@@ -19,17 +19,62 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/proto/obu_header.pb.h"
+#include "iamf/cli/proto/param_definitions.pb.h"
 #include "iamf/cli/proto/parameter_data.pb.h"
 #include "iamf/common/leb_generator.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
 #include "src/google/protobuf/text_format.h"
 
 namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::FloatNear;
+using ::testing::Not;
+
+TEST(GetQ7_8FromProto, Q7_8) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_q7_dot8(256);
+  auto converted = ProtoToQFormatOrFloatingPoint(q_format_or_floating_point);
+
+  ASSERT_THAT(converted, IsOk());
+  EXPECT_EQ(converted->GetQ7_8(), 256);
+}
+
+TEST(GetQ7_8FromProto, Float) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_floating_point(1.5);
+  auto converted = ProtoToQFormatOrFloatingPoint(q_format_or_floating_point);
+
+  ASSERT_THAT(converted, IsOk());
+  EXPECT_THAT(converted->GetFloatingPoint(), FloatNear(1.5, 1e-6));
+}
+
+TEST(GetQ7_8FromProto, NeitherSetDefaultsToZero) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+
+  auto converted = ProtoToQFormatOrFloatingPoint(q_format_or_floating_point);
+
+  ASSERT_THAT(converted, IsOk());
+  EXPECT_EQ(converted->GetQ7_8(), 0);
+}
+
+TEST(GetQ7_8FromProto, Q7_8OutOfRangeReturnsError) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_q7_dot8(65536);
+
+  EXPECT_THAT(ProtoToQFormatOrFloatingPoint(q_format_or_floating_point),
+              Not(IsOk()));
+}
+
+TEST(GetQ7_8FromProto, FloatOutOfRangeReturnsError) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_floating_point(1000.0);
+
+  EXPECT_THAT(ProtoToQFormatOrFloatingPoint(q_format_or_floating_point),
+              Not(IsOk()));
+}
 
 TEST(CopyDemixingInfoParameterData, Basic) {
   iamf_tools_cli_proto::DemixingInfoParameterData
@@ -66,8 +111,8 @@ TEST(GetHeaderFromMetadata, Default) {
   // `ObuHeader` is initialized with reasonable default values for typical use
   // cases.
   EXPECT_EQ(header_.obu_redundant_copy, false);
-  EXPECT_EQ(header_.obu_trimming_status_flag, false);
-  EXPECT_EQ(header_.obu_extension_flag, false);
+  EXPECT_EQ(header_.type_specific_flag, false);
+  EXPECT_EQ(header_.GetExtensionHeaderFlag(), false);
 }
 
 TEST(GetHeaderFromMetadata, MostValuesModified) {
@@ -85,34 +130,13 @@ TEST(GetHeaderFromMetadata, MostValuesModified) {
   ObuHeader header_ = GetHeaderFromMetadata(obu_header_metadata);
 
   EXPECT_EQ(header_.obu_redundant_copy, true);
-  EXPECT_EQ(header_.obu_trimming_status_flag, true);
-  EXPECT_EQ(header_.obu_extension_flag, true);
+  EXPECT_EQ(header_.type_specific_flag, true);
+  EXPECT_EQ(header_.GetExtensionHeaderFlag(), true);
   EXPECT_EQ(header_.num_samples_to_trim_at_end, 1);
   EXPECT_EQ(header_.num_samples_to_trim_at_start, 2);
-  EXPECT_EQ(header_.extension_header_size, 5);
+  EXPECT_EQ(header_.GetExtensionHeaderSize(), 5);
   EXPECT_EQ(header_.extension_header_bytes,
             (std::vector<uint8_t>{'e', 'x', 't', 'r', 'a'}));
-}
-
-TEST(GetHeaderFromMetadata, IgnoresDeprecatedExtensionHeaderSize) {
-  iamf_tools_cli_proto::ObuHeaderMetadata obu_header_metadata;
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        obu_extension_flag: true extension_header_bytes: "extra"
-      )pb",
-      &obu_header_metadata));
-  constexpr auto kInconsistentExtensionHeaderSize = 100;
-  constexpr auto kExpectedExtensionHeaderSize = 5;
-  // Set the deprecated `extension_header_size` to an unexpected value.
-  obu_header_metadata.set_extension_header_size(
-      kInconsistentExtensionHeaderSize);
-  ObuHeader header_ = GetHeaderFromMetadata(obu_header_metadata);
-
-  // Regardless, the true size is inferred from the size of the
-  // `extension_header_bytes`.
-  EXPECT_EQ(header_.extension_header_size, kExpectedExtensionHeaderSize);
-  EXPECT_EQ(header_.extension_header_bytes.size(),
-            kExpectedExtensionHeaderSize);
 }
 
 TEST(CreateLebGenerator, EquivalentGenerateLebMinimumFactories) {
@@ -203,31 +227,6 @@ TEST(CreateLebGenerator, ValidatesUserMetadataWhenModeIsInvalid) {
                 &proto_user_config),
             true);
   EXPECT_EQ(CreateLebGenerator(proto_user_config), nullptr);
-}
-
-TEST(CopyParamDefinition, IgnoredDeprecatedNumSubblocks) {
-  iamf_tools_cli_proto::ParamDefinition param_definition_proto;
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        parameter_rate: 1
-        param_definition_mode: false
-        reserved: 0
-        duration: 1000
-        constant_subblock_duration: 0
-        subblock_durations: [ 700, 300 ]
-      )pb",
-      &param_definition_proto));
-  constexpr auto kInconsistentNumSubblocks = 10;
-  param_definition_proto.set_num_subblocks(kInconsistentNumSubblocks);
-
-  MixGainParamDefinition mix_gain_param_definition;
-  EXPECT_THAT(
-      CopyParamDefinition(param_definition_proto, mix_gain_param_definition),
-      IsOk());
-
-  // Despite signalling an inconsistent number of subblocks, the deprecated
-  // field is ignored.
-  EXPECT_EQ(mix_gain_param_definition.GetNumSubblocks(), 2);
 }
 
 }  // namespace

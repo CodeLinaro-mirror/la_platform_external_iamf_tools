@@ -28,15 +28,15 @@
 #include "iamf/cli/audio_frame_decoder.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/parameters_manager.h"
 #include "iamf/cli/rendering_mix_presentation_finalizer.h"
 #include "iamf/common/read_bit_buffer.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
 #include "iamf/obu/mix_presentation.h"
-#include "iamf/obu/param_definition_variant.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/temporal_delimiter.h"
 #include "iamf/obu/types.h"
 
@@ -44,52 +44,6 @@ namespace iamf_tools {
 
 class ObuProcessor {
  public:
-  // TODO(b/330732117): Remove this function and use the non-static version.
-  /*!\brief Processes one Temporal Unit OBU of an IA Sequence.
-   *
-   * This function should only be called after successfully calling
-   * ProcessDescriptorObus. Output audio frames and parameter blocks are
-   * ordered by timestamps first and then by IDs.
-   *
-   * \param audio_elements_with_data Map containing the audio elements that
-   *        were present in the descriptor OBUs, keyed by audio element ID.
-   * \param codec_config_obus Map containing the codec configs that were
-   *        present in the descriptor OBUs, keyed by codec config ID.
-   * \param substream_id_to_audio_element Mapping from substream IDs to the
-   *        audio elements that they belong to.
-   * \param param_definition_variants Map containing the param definitions that
-   *        were present in the descriptor OBUs, keyed by parameter ID.
-   * \param parameters_manager Manager of parameters.
-   * \param read_bit_buffer Buffer reader that reads the IAMF bitstream.
-   * \param global_timing_module Module to keep track of the timing of audio
-   *        frames and parameters.
-   * \param output_audio_frame_with_data Output Audio Frame with the requisite
-   *        data.
-   * \param output_parameter_block_with_data Output parameter Block with the
-   *        requisite data.
-   * \param output_temporal_delimiter Output temporal deilimiter OBU.
-   * \param continue_processing Whether the processing should be continued.
-   * \return `absl::OkStatus()` if the process is successful. A specific status
-   *         on failure.
-   */
-  [[deprecated(
-      "Remove when all tests are ported. Use the non-static version instead.")]]
-  static absl::Status ProcessTemporalUnitObu(
-      const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-          audio_elements_with_data,
-      const absl::flat_hash_map<DecodedUleb128, CodecConfigObu>&
-          codec_config_obus,
-      const absl::flat_hash_map<DecodedUleb128, const AudioElementWithData*>&
-          substream_id_to_audio_element,
-      const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>&
-          param_definition_variants,
-      ParametersManager& parameters_manager, ReadBitBuffer& read_bit_buffer,
-      GlobalTimingModule& global_timing_module,
-      std::optional<AudioFrameWithData>& output_audio_frame_with_data,
-      std::optional<ParameterBlockWithData>& output_parameter_block_with_data,
-      std::optional<TemporalDelimiterObu>& output_temporal_delimiter,
-      bool& continue_processing);
-
   /*!\brief Creates the OBU processor.
    *
    * Creation succeeds only if the descriptor OBUs are successfully processed.
@@ -213,31 +167,44 @@ class ObuProcessor {
    *        the input OBUs actually belong to the same temporal unit.
    * \param parameter_blocks_with_data Parameter Blocks with the requisite data.
    * \param audio_frames_with_data Audio Frames to decode in place.
-   * \param output_rendered_samples Output rendered samples. These
-   *        should be used immediately after this function is called; they will
-   *        be invalidated after the next call to
-   *        `RenderTemporalUnitAndMeasureLoudness()`, as well as after the
-   *        `ObuProcessor` is destroyed.
-   * \return `absl::OkStatus()` if the process is successful. A specific status
-   *         on failure.
+   * \return Output rendered samples, or a specific status on failure. These
+   *         should be used immediately after this function is called; they will
+   *         be invalidated after the next call to
+   *         `RenderTemporalUnitAndMeasureLoudness()`, as well as after the
+   *         `ObuProcessor` is destroyed. A specific status on failure.
    */
-  absl::Status RenderTemporalUnitAndMeasureLoudness(
+  absl::StatusOr<absl::Span<const absl::Span<const InternalSampleType>>>
+  RenderTemporalUnitAndMeasureLoudness(
       InternalTimestamp timestamp,
       const std::list<ParameterBlockWithData>& parameter_blocks,
-      std::list<AudioFrameWithData>& audio_frames,
-      absl::Span<const absl::Span<const InternalSampleType>>&
-          output_rendered_samples);
+      std::list<AudioFrameWithData>& audio_frames);
 
-  IASequenceHeaderObu ia_sequence_header_;
-  std::unique_ptr<
-      absl::flat_hash_map<DecodedUleb128, CodecConfigObu>> absl_nonnull
-  codec_config_obus_;
-  std::unique_ptr<absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>
-      audio_elements_;
-  std::list<MixPresentationObu> mix_presentations_;
+  /*!\brief Gets a view of the IA Sequence Header.
+   *
+   * \return View of the IA Sequence Header.
+   */
+  const IASequenceHeaderObu& GetIaSequenceHeaderView() const;
+
+  /*!\brief Gets a view of the Codec Config OBUs.
+   *
+   * \return View of the Codec Config OBUs.
+   */
+  const DescriptorObus::CodecConfigsById& GetCodecConfigsByIdView() const;
+
+  /*!\brief Gets a view of the Audio Element with metadata.
+   *
+   * \return View of the Audio Elements with metadata.
+   */
+  const DescriptorObus::AudioElementsById& GetAudioElementsView() const;
+
+  /*!\brief Gets a view of the Mix Presentation OBUs.
+   *
+   * \return View of the Mix Presentation OBUs.
+   */
+  const DescriptorObus::MixPresentationObus& GetMixPresentationObusView() const;
 
  private:
-  /*\brief Models required to render audio for playback.
+  /*!\brief Models required to render audio for playback.
    *
    * The IAMF v1.0.0 specification describes several stages of processing in
    * Figure 2. This struct contains classes which help perform audio processing
@@ -263,13 +230,7 @@ class ObuProcessor {
    * \return ObuProcessor instance.
    */
   explicit ObuProcessor(ReadBitBuffer* absl_nonnull buffer)
-      : codec_config_obus_(
-            std::make_unique<
-                absl::flat_hash_map<DecodedUleb128, CodecConfigObu>>()),
-        audio_elements_(
-            std::make_unique<
-                absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>()),
-        read_bit_buffer_(buffer) {}
+      : read_bit_buffer_(buffer) {}
 
   /*!\brief Configures the audio processing pipeline for rendering.
    *
@@ -278,8 +239,7 @@ class ObuProcessor {
    */
   static absl::StatusOr<RenderingModels>
   ConfigureSimplifiedAudioProcessingPipeline(
-      const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-          audio_elements,
+      const DescriptorObus::AudioElementsById& audio_elements,
       const MixPresentationObu& simplified_mix_presentation);
 
   /*!\brief Performs internal initialization of the OBU processor.
@@ -369,7 +329,7 @@ class ObuProcessor {
       } else if constexpr (std::is_same_v<T, AudioFrameWithData>) {
         return audio_frames;
       }
-    };
+    }
   };
 
   std::optional<uint32_t> output_sample_rate_;
@@ -392,6 +352,9 @@ class ObuProcessor {
 
   // Modules used for rendering, present iff `CreateForRendering()` was called.
   std::optional<RenderingModels> rendering_models_;
+
+  // Parsed descriptor OBUs.
+  DescriptorObus descriptors_;
 };
 }  // namespace iamf_tools
 #endif  // CLI_OBU_PROCESSOR_H_

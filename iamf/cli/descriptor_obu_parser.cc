@@ -14,15 +14,15 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
-#include <memory>
 #include <utility>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "iamf/cli/audio_element_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/obu_with_data_generator.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/utils/macros.h"
@@ -46,9 +46,9 @@ constexpr size_t kSmallestAcceptedCodecConfigSize = 8;
 // `codec_config_obu_map`, using the `codec_config_id` as the unique key.
 absl::Status GetAndStoreCodecConfigObu(
     const ObuHeader& header, int64_t payload_size,
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obu_map,
+    DescriptorObus::CodecConfigsById& codec_config_obu_map,
     ReadBitBuffer& read_bit_buffer) {
-  if (payload_size < kSmallestAcceptedCodecConfigSize) {
+  if (static_cast<size_t>(payload_size) < kSmallestAcceptedCodecConfigSize) {
     // The OBU is implausibly small. It is likely the source file is corrupted.
     // For maximum compatibility, silently skip over the OBU.
     ABSL_LOG(WARNING)
@@ -69,9 +69,10 @@ absl::Status GetAndStoreCodecConfigObu(
   return absl::OkStatus();
 }
 
-absl::Status GetAndStoreAudioElementObu(
+absl::Status GetAndStoreAudioElement(
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
     const ObuHeader& header, int64_t payload_size,
-    absl::flat_hash_map<DecodedUleb128, AudioElementObu>& audio_element_obu_map,
+    DescriptorObus::AudioElementsById& audio_elements_with_data,
     ReadBitBuffer& read_bit_buffer) {
   absl::StatusOr<AudioElementObu> audio_element_obu =
       AudioElementObu::CreateFromBuffer(header, payload_size, read_bit_buffer);
@@ -79,14 +80,30 @@ absl::Status GetAndStoreAudioElementObu(
     return audio_element_obu.status();
   }
   audio_element_obu->PrintObu();
-  audio_element_obu_map.insert(
-      {audio_element_obu->GetAudioElementId(), *std::move(audio_element_obu)});
+
+  // Gather additional information about the audio element.
+  auto audio_element_with_data =
+      ObuWithDataGenerator::GenerateAudioElementWithData(codec_config_obus,
+                                                         *audio_element_obu);
+  if (!audio_element_with_data.ok()) {
+    return audio_element_with_data.status();
+  }
+
+  const DecodedUleb128 audio_element_id =
+      audio_element_with_data->obu.GetAudioElementId();
+  auto [unused_iter, inserted] = audio_elements_with_data.emplace(
+      audio_element_id, *std::move(audio_element_with_data));
+  if (!inserted) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Duplicate audio element ID: ", audio_element_id));
+  }
   return absl::OkStatus();
 }
 
 absl::Status GetAndStoreMixPresentationObu(
+    const DescriptorObus::AudioElementsById& audio_elements_with_data,
     const ObuHeader& header, int64_t payload_size,
-    std::list<MixPresentationObu>& mix_presentation_obus,
+    DescriptorObus::MixPresentationObus& mix_presentation_obus,
     ReadBitBuffer& read_bit_buffer) {
   absl::StatusOr<MixPresentationObu> mix_presentation_obu =
       MixPresentationObu::CreateFromBuffer(header, payload_size,
@@ -94,6 +111,17 @@ absl::Status GetAndStoreMixPresentationObu(
   if (!mix_presentation_obu.ok()) {
     return mix_presentation_obu.status();
   }
+  for (const auto& submix : mix_presentation_obu->sub_mixes_) {
+    for (const auto& sub_mix_audio_element : submix.audio_elements) {
+      if (!audio_elements_with_data.contains(
+              sub_mix_audio_element.audio_element_id)) {
+        return absl::InvalidArgumentError(
+            "Mix Presentation OBU references an audio element ID which is "
+            "not found in the audio element map.");
+      }
+    }
+  }
+
   ABSL_LOG(INFO) << "Mix Presentation OBU successfully parsed.";
   mix_presentation_obu->PrintObu();
   mix_presentation_obus.push_back(*std::move(mix_presentation_obu));
@@ -116,26 +144,14 @@ absl::Status InsufficientDataReset(ReadBitBuffer& read_bit_buffer,
 
 }  // namespace
 
-// For defensive programming, initialize the types wrapped in pointers to
-// empty maps.
-DescriptorObuParser::ParsedDescriptorObus::ParsedDescriptorObus()
-    : codec_config_obus(std::make_unique<
-                        absl::flat_hash_map<DecodedUleb128, CodecConfigObu>>()),
-      audio_elements(
-          std::make_unique<
-              absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>()) {}
-
-absl::StatusOr<DescriptorObuParser::ParsedDescriptorObus>
-DescriptorObuParser::ProcessDescriptorObus(bool is_exhaustive_and_exact,
-                                           ReadBitBuffer& read_bit_buffer,
-                                           bool& output_insufficient_data) {
+absl::StatusOr<DescriptorObus> DescriptorObuParser::ProcessDescriptorObus(
+    bool is_exhaustive_and_exact, ReadBitBuffer& read_bit_buffer,
+    bool& output_insufficient_data) {
   // `output_insufficient_data` indicates a specific error condition and so is
   // true iff we've received valid data but need more of it.
   output_insufficient_data = false;
 
-  ParsedDescriptorObus parsed_obus;
-  auto audio_element_obu_map =
-      absl::flat_hash_map<DecodedUleb128, AudioElementObu>();
+  DescriptorObus parsed_obus;
   const int64_t global_position_before_all_obus = read_bit_buffer.Tell();
   bool processed_ia_header = false;
   bool continue_processing = true;
@@ -196,6 +212,7 @@ DescriptorObuParser::ProcessDescriptorObus(bool is_exhaustive_and_exact,
     // by `PeekObuTypeAndTotalObuSize`.
     int64_t payload_size;
     RETURN_IF_NOT_OK(header.ReadAndValidate(read_bit_buffer, payload_size));
+    absl::Status parsed_obu_status = absl::OkStatus();
     switch (header.obu_type) {
       case kObuIaSequenceHeader: {
         if (processed_ia_header && !header.obu_redundant_copy) {
@@ -214,45 +231,54 @@ DescriptorObuParser::ProcessDescriptorObus(bool is_exhaustive_and_exact,
         processed_ia_header = true;
         break;
       }
-      case kObuIaCodecConfig: {
-        RETURN_IF_NOT_OK(GetAndStoreCodecConfigObu(
-            header, payload_size, *parsed_obus.codec_config_obus,
-            read_bit_buffer));
+      case kObuIaCodecConfig:
+        parsed_obu_status = GetAndStoreCodecConfigObu(
+            header, payload_size, parsed_obus.codec_config_obus,
+            read_bit_buffer);
         break;
-      }
-      case kObuIaAudioElement: {
-        RETURN_IF_NOT_OK(GetAndStoreAudioElementObu(
-            header, payload_size, audio_element_obu_map, read_bit_buffer));
+      case kObuIaAudioElement:
+        parsed_obu_status = GetAndStoreAudioElement(
+            parsed_obus.codec_config_obus, header, payload_size,
+            parsed_obus.audio_elements, read_bit_buffer);
         break;
-      }
-      case kObuIaMixPresentation: {
-        RETURN_IF_NOT_OK(GetAndStoreMixPresentationObu(
-            header, payload_size, parsed_obus.mix_presentation_obus,
-            read_bit_buffer));
+      case kObuIaMixPresentation:
+        parsed_obu_status = GetAndStoreMixPresentationObu(
+            parsed_obus.audio_elements, header, payload_size,
+            parsed_obus.mix_presentation_obus, read_bit_buffer);
         break;
-      }
-      case kObuIaReserved24:
+      case kObuIaMetadata:
+        // TODO(b/474599807): Handle Metadata OBUs.
+        parsed_obu_status = absl::UnimplementedError(
+            "Found a Metadata OBU while parsing Descriptor OBUs.");
+        break;
       case kObuIaReserved25:
       case kObuIaReserved26:
       case kObuIaReserved27:
       case kObuIaReserved28:
       case kObuIaReserved29:
-      case kObuIaReserved30: {
-        // Reserved OBUs may occur in the sequence of Descriptor OBUs. For
-        // now, ignore any reserved OBUs by skipping over their bits in the
-        // buffer.
-        continue_processing = true;
-        ABSL_LOG(INFO)
-            << "Detected a reserved OBU while parsing Descriptor OBUs. "
-            << "Safely ignoring it.";
-        RETURN_IF_NOT_OK(read_bit_buffer.IgnoreBytes(payload_size));
+      case kObuIaReserved30:
+        // Reserved OBUs may occur in the sequence of Descriptor OBUs. Bypass
+        // it.
+        parsed_obu_status = absl::UnimplementedError(
+            "Found a reserved OBU while parsing Descriptor OBUs.");
         break;
-      }
       default:
         /// TODO(b/387550488): Handle reserved OBUs.
         continue_processing = false;
         break;
     }
+    if (!parsed_obu_status.ok()) {
+      // The spec is permissive in bypassing OBUs that we don't yet understand.
+      // These may signal some future features. Ignore the OBU, downstream OBUs
+      // that reference it will be ignored.
+      ABSL_LOG(WARNING) << "Bypassing OBU: " << header.obu_type
+                        << " with status: " << parsed_obu_status
+                        << " and seeking past it.";
+      RETURN_IF_NOT_OK(read_bit_buffer.Seek(position_before_header));
+      RETURN_IF_NOT_OK(
+          read_bit_buffer.IgnoreBytes(header_metadata->total_obu_size));
+    }
+
     if (!continue_processing) {
       // Rewind the position to before the last header was read.
       ABSL_LOG(INFO) << "position_before_header: " << position_before_header;
@@ -269,17 +295,7 @@ DescriptorObuParser::ProcessDescriptorObus(bool is_exhaustive_and_exact,
       break;
     }
   }
-  if (!audio_element_obu_map.empty()) {
-    auto audio_elements_with_data =
-        ObuWithDataGenerator::GenerateAudioElementsWithData(
-            *parsed_obus.codec_config_obus, audio_element_obu_map);
-    if (!audio_elements_with_data.ok()) {
-      return audio_elements_with_data.status();
-    }
-    parsed_obus.audio_elements = std::make_unique<
-        absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>(
-        *std::move(audio_elements_with_data));
-  }
+
   return parsed_obus;
 }
 

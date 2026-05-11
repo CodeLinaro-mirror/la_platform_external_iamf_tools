@@ -1,4 +1,5 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_static_library.bzl", "cc_static_library")
 
 # keep-sorted start block=yes prefix_order=cc_library newline_separated=yes
 cc_library(
@@ -91,6 +92,12 @@ cc_library(
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/types:span",
     ],
+)
+
+# This target can be used to bundle the decoder into one static lib.
+cc_static_library(
+    name = "iamf_decoder_static",
+    deps = [":iamf_decoder_factory"],
 )
 
 # keep-sorted end
