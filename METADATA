@@ -14,13 +14,13 @@ third_party {
   last_upgrade_date {
     year: 2026
     month: 5
-    day: 11
+    day: 18
   }
   homepage: "https://aomediacodec.github.io/iamf/"
   identifier {
     type: "Git"
     value: "https://github.com/AOMediaCodec/iamf-tools"
-    version: "138353e351377fa22d925d3048a6a0348bc1d9f2"
+    version: "4d110e1ee6f5d3239ebfaf5bda287e9ac14a3d98"
     primary_source: true
   }
 }

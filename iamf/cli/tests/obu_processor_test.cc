@@ -45,6 +45,7 @@
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/temporal_delimiter.h"
@@ -91,8 +92,6 @@ constexpr uint32_t kBitDepth = 16;
 constexpr DecodedUleb128 kSampleRate = 48000;
 constexpr DecodedUleb128 kCommonParameterRate = kSampleRate;
 constexpr size_t kTwoChannels = 2;
-
-constexpr DecodedUleb128 kImplicitSubstreamId = 0;
 
 constexpr int kObuTypeBitShift = 3;
 constexpr int64_t kBufferCapacity = 1024;
@@ -669,7 +668,8 @@ TEST(ProcessTemporalUnit, SkipsStrayParameterBlocks) {
   param_definition.parameter_id_ = kStrayParameterBlockId;
   constexpr DecodedUleb128 kParameterBlockDuration = 10;
   param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ = 0;
+  param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParamDefinition;
   param_definition.duration_ = kParameterBlockDuration;
   param_definition.constant_subblock_duration_ = kParameterBlockDuration;
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
@@ -1447,7 +1447,7 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness, RenderingNothingReturnsOk) {
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
@@ -1514,7 +1514,7 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness, RendersFoaToStereoWav) {
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
@@ -1577,7 +1577,7 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
@@ -1646,7 +1646,7 @@ TEST(RenderTemporalUnitAndMeasureLoudness, RendersPassthroughStereo) {
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
@@ -1692,7 +1692,7 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
     auto obu_processor = ObuProcessor::CreateForRendering(
         kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
         /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-        insufficient_data);
+        TrimmingSettings{}, insufficient_data);
     ASSERT_THAT(obu_processor, NotNull());
     ASSERT_FALSE(insufficient_data);
 
@@ -1775,7 +1775,7 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
 
@@ -1795,7 +1795,7 @@ TEST(RenderTemporalUnitAndMeasureLoudness,
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, kStereoLayout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   ASSERT_THAT(obu_processor, NotNull());
   EXPECT_FALSE(insufficient_data);
   // Configure a stray audio frame.
@@ -1889,7 +1889,7 @@ TEST(CreateForRendering,
   auto obu_processor = ObuProcessor::CreateForRendering(
       kProfilesTooLow, kNoDesiredMixPresentationId, kStereoLayout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
 
   EXPECT_FALSE(insufficient_data);
   EXPECT_THAT(obu_processor, IsNull());
@@ -1936,7 +1936,7 @@ TEST(CreateForRendering, ForwardsChosenLayoutToSampleProcessorFactory) {
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, k5_1_Layout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   EXPECT_THAT(obu_processor, NotNull());
   absl::StatusOr<Layout> output_layout = obu_processor->GetOutputLayout();
   EXPECT_THAT(output_layout, IsOkAndHolds(forwarded_layout));
@@ -1986,7 +1986,7 @@ TEST(CreateForRendering, ForwardsVirtualChosenLayoutToSampleProcessorFactory) {
   auto obu_processor = ObuProcessor::CreateForRendering(
       kIamfV1_0_0ErrataProfiles, kNoDesiredMixPresentationId, k5_1_Layout,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   EXPECT_THAT(obu_processor, NotNull());
   absl::StatusOr<Layout> output_layout = obu_processor->GetOutputLayout();
   EXPECT_THAT(output_layout, IsOkAndHolds(forwarded_layout));
@@ -2050,7 +2050,7 @@ TEST(CreateForRendering, CanChooseLayoutByMixPresentationIdOnly) {
       kIamfV1_0_0ErrataProfiles, kSecondMixPresentationId,
       /*desired_layout=*/std::nullopt,
       /*is_exhaustive_and_exact=*/true, read_bit_buffer.get(),
-      insufficient_data);
+      TrimmingSettings{}, insufficient_data);
   EXPECT_THAT(obu_processor, NotNull());
   absl::StatusOr<Layout> output_layout = obu_processor->GetOutputLayout();
   EXPECT_THAT(output_layout, IsOkAndHolds(forwarded_layout));

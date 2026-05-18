@@ -34,6 +34,13 @@ namespace iamf_tools {
  */
 class ParamDefinition {
  public:
+  /*!\brief Static limit on num_subblocks prevents OOMs from implausible values.
+   *
+   * The maximum sample rate is 192000 Hz and maximum duration is 1 second.
+   * Therefore the theoretical maximum number of subblocks is 192000.
+   */
+  static constexpr DecodedUleb128 kMaxNumSubblocks = 192000;
+
   /*!\brief A `DecodedUleb128` enum for the type of parameter. */
   enum ParameterDefinitionType : DecodedUleb128 {
     kParameterDefinitionMixGain = 0,
@@ -48,6 +55,16 @@ class ParamDefinition {
     // Values in the range of [9, (1 << 32) - 1] are reserved.
     kParameterDefinitionReservedStart = 9,
     kParameterDefinitionReservedEnd = std::numeric_limits<DecodedUleb128>::max()
+  };
+
+  /*!\brief Descriptive names for `parameter_definition_mode_`.
+   *
+   * The spec just calls these "mode 0" and "mode 1", but this results in poor
+   * readability, and it can be easy to confuse the two modes.
+   */
+  enum ParamDefinitionMode : uint8_t {
+    kModeScheduleInParamDefinition = 0,
+    kModeScheduleInParameterBlock = 1,
   };
 
   /*!\brief Default constructor.
@@ -141,10 +158,11 @@ class ParamDefinition {
 
   DecodedUleb128 parameter_id_ = 0;
   DecodedUleb128 parameter_rate_ = 0;
-  uint8_t param_definition_mode_ = 0;  // 1 bit.
-  uint8_t reserved_ = 0;               // 7 bits.
+  ParamDefinitionMode param_definition_mode_ = kModeScheduleInParamDefinition;
+  uint8_t reserved_ = 0;  // 7 bits.
 
-  // All fields below are only included if `param_definition_mode_ == 0`.
+  // All fields below are only included if `param_definition_mode_ ==
+  // kModeScheduleInParamDefinition`.
   DecodedUleb128 duration_ = 0;
   DecodedUleb128 constant_subblock_duration_ = 0;
 
@@ -165,7 +183,8 @@ class ParamDefinition {
   // Type of this parameter definition.
   std::optional<ParameterDefinitionType> type_ = std::nullopt;
 
-  // `num_subblocks` is only included if `param_definition_mode_ == 0` and
+  // `num_subblocks` is only included if `param_definition_mode_ ==
+  // ParamDefinition::kModeScheduleInParamDefinition` and
   // `constant_subblock_duration == 0`.
   DecodedUleb128 num_subblocks_ = 0;
 
