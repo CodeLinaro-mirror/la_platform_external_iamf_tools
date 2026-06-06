@@ -19,17 +19,17 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/log/log.h"
+#include "absl/log/absl_log.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/cli_util.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/common/utils/validation_utils.h"
 #include "iamf/obu/audio_element.h"
 #include "iamf/obu/codec_config.h"
-#include "iamf/obu/param_definition_variant.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -37,8 +37,7 @@ namespace iamf_tools {
 namespace {
 
 absl::Status InitializeInternal(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
+    const DescriptorObus::AudioElementsById& audio_elements,
     const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>&
         param_definition_variants,
     auto& audio_frame_timing_data, auto& parameter_block_timing_data) {
@@ -74,7 +73,7 @@ absl::Status InitializeInternal(
         },
         param_definition_variant);
     RETURN_IF_NOT_OK(
-        ValidateNotEqual(parameter_rate, DecodedUleb128(0), "parameter rate"));
+        ValidateNotEqual(parameter_rate, DecodedUleb128{0}, "parameter rate"));
 
     const auto [unused_iter, inserted] = parameter_block_timing_data.insert(
         {parameter_id, {.rate = parameter_rate, .timestamp = 0}});
@@ -91,8 +90,7 @@ absl::Status InitializeInternal(
 }  // namespace
 
 std::unique_ptr<GlobalTimingModule> GlobalTimingModule::Create(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
+    const DescriptorObus::AudioElementsById& audio_elements,
     const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>&
         param_definition_variants) {
   absl::flat_hash_map<DecodedUleb128, TimingData> audio_frame_timing_data;
@@ -101,7 +99,7 @@ std::unique_ptr<GlobalTimingModule> GlobalTimingModule::Create(
       InitializeInternal(audio_elements, param_definition_variants,
                          audio_frame_timing_data, parameter_block_timing_data);
   if (!status.ok()) {
-    LOG(ERROR) << status;
+    ABSL_LOG(ERROR) << status;
     return nullptr;
   }
 

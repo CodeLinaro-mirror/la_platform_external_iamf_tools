@@ -1,3 +1,5 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 # keep-sorted start block=yes prefix_order=cc_library newline_separated=yes
 cc_library(
     name = "ambisonic_encoder",
@@ -9,8 +11,8 @@ cc_library(
     deps = [
         ":ambisonic_utils",
         ":associated_legendre_polynomials_generator",
-        "@com_google_absl//absl/container:flat_hash_map",
-        "@com_google_absl//absl/log:check",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:absl_check",
         "@eigen",
     ],
 )
@@ -20,7 +22,7 @@ cc_library(
     srcs = [],
     hdrs = ["ambisonic_utils.h"],
     visibility = ["//visibility:public"],
-    deps = ["@com_google_absl//absl/log:check"],
+    deps = ["@abseil-cpp//absl/log:absl_check"],
 )
 
 cc_library(
@@ -34,7 +36,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":ambisonic_utils",
-        "@com_google_absl//absl/log:check",
+        "@abseil-cpp//absl/log:absl_check",
     ],
 )
 

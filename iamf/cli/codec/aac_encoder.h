@@ -27,16 +27,23 @@
 #include "iamf/cli/proto/codec_config.pb.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/decoder_config/aac_decoder_config.h"
+#include "iamf/obu/substream_channel_count.h"
 #include "libAACenc/include/aacenc_lib.h"
 
 namespace iamf_tools {
 
 class AacEncoder : public EncoderBase {
  public:
+  /*!\brief Constructor.
+   *
+   * \param aac_encoder_metadata Encoder metadata for AAC.
+   * \param codec_config Codec config for AAC.
+   * \param channel_count Number of channels in the substream.
+   */
   AacEncoder(
       const iamf_tools_cli_proto::AacEncoderMetadata& aac_encoder_metadata,
-      const CodecConfigObu& codec_config, int num_channels)
-      : EncoderBase(codec_config, num_channels),
+      const CodecConfigObu& codec_config, SubstreamChannelCount channel_count)
+      : EncoderBase(codec_config, channel_count),
         encoder_metadata_(aac_encoder_metadata),
         decoder_config_(std::get<AacDecoderConfig>(
             codec_config.GetCodecConfig().decoder_config)) {}
@@ -62,7 +69,6 @@ class AacEncoder : public EncoderBase {
 
   /*!\brief Encodes an audio frame.
    *
-   * \param input_bit_depth Bit-depth of the input data.
    * \param samples Samples arranged in (channel, time) axes. The samples are
    *        left-justified and stored in the upper `input_bit_depth` bits.
    * \param partial_audio_frame_with_data Unique pointer to take ownership of.
@@ -71,7 +77,7 @@ class AacEncoder : public EncoderBase {
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   absl::Status EncodeAudioFrame(
-      int input_bit_depth, const std::vector<std::vector<int32_t>>& samples,
+      const std::vector<std::vector<int32_t>>& samples,
       std::unique_ptr<AudioFrameWithData> partial_audio_frame_with_data)
       override;
 

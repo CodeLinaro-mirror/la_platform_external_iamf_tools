@@ -14,18 +14,20 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <variant>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/proto/codec_config.pb.h"
 #include "iamf/cli/proto/obu_header.pb.h"
 #include "iamf/cli/proto/test_vector_metadata.pb.h"
+#include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/decoder_config/aac_decoder_config.h"
 #include "iamf/obu/decoder_config/flac_decoder_config.h"
@@ -40,6 +42,13 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+
+using iamf_tools_cli_proto::CodecConfigObuMetadata;
+
+typedef ::google::protobuf::RepeatedPtrField<CodecConfigObuMetadata>
+    CodecConfigMetadatas;
 
 const DecodedUleb128 kCodecConfigId = 200;
 
@@ -63,20 +72,12 @@ void InitMetadataForLpcm(
       codec_config_metadata.Add());
 }
 
-void InitExpectedObuForLpcm(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& expected_obus) {
-  expected_obus.emplace(
-      kCodecConfigId,
-      CodecConfigObu(ObuHeader(), kCodecConfigId,
-                     {.codec_id = CodecConfig::kCodecIdLpcm,
-                      .num_samples_per_frame = 64,
-                      .audio_roll_distance = 0,
-                      .decoder_config = LpcmDecoderConfig{
-                          .sample_format_flags_bitmask_ =
-                              LpcmDecoderConfig::kLpcmLittleEndian,
-                          .sample_size_ = 16,
-                          .sample_rate_ = 16000}}));
-  ASSERT_THAT(expected_obus.at(kCodecConfigId).Initialize(), IsOk());
+void InitExpectedObuForLpcm(CodecConfigsById& expected_obus) {
+  constexpr uint32_t kNumSamplesPerFrame = 64;
+  constexpr uint8_t kSampleSize = 16;
+  constexpr uint32_t kSampleRate = 16000;
+  AddLpcmCodecConfig(kCodecConfigId, kNumSamplesPerFrame, kSampleSize,
+                     kSampleRate, expected_obus);
 }
 
 void InitMetadataForOpus(
@@ -107,18 +108,16 @@ void InitMetadataForOpus(
       codec_config_metadata.Add()));
 }
 
-void InitExpectedObuForOpus(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& expected_obus) {
-  expected_obus.emplace(
-      kCodecConfigId,
-      CodecConfigObu(
-          ObuHeader(), kCodecConfigId,
-          {.codec_id = CodecConfig::CodecConfig::kCodecIdOpus,
-           .num_samples_per_frame = 120,
-           .audio_roll_distance = -32,
-           .decoder_config = OpusDecoderConfig{
-               .version_ = 1, .pre_skip_ = 0, .input_sample_rate_ = 48000}}));
-  ASSERT_THAT(expected_obus.at(kCodecConfigId).Initialize(), IsOk());
+void InitExpectedObuForOpus(CodecConfigsById& expected_obus) {
+  auto codec_config = CodecConfigObu::Create(
+      ObuHeader(), kCodecConfigId,
+      {.codec_id = CodecConfig::CodecConfig::kCodecIdOpus,
+       .num_samples_per_frame = 120,
+       .audio_roll_distance = -32,
+       .decoder_config = OpusDecoderConfig{
+           .version_ = 1, .pre_skip_ = 0, .input_sample_rate_ = 48000}});
+  ASSERT_THAT(codec_config, IsOk());
+  expected_obus.emplace(kCodecConfigId, *std::move(codec_config));
 }
 
 void InitMetadataForAac(
@@ -163,30 +162,26 @@ void InitMetadataForAac(
       codec_config_metadata.Add()));
 }
 
-void InitExpectedObuForAac(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& expected_obus) {
-  expected_obus.emplace(
-      kCodecConfigId,
-      CodecConfigObu(
-          ObuHeader(), kCodecConfigId,
-          {.codec_id = CodecConfig::kCodecIdAacLc,
-           .num_samples_per_frame = 1024,
-           .audio_roll_distance = -1,
-           .decoder_config = AacDecoderConfig{
-               .buffer_size_db_ = 0,
-               .max_bitrate_ = 0,
-               .average_bit_rate_ = 0,
-               .decoder_specific_info_{
-                   .audio_specific_config =
-                       {.sample_frequency_index_ =
-                            AudioSpecificConfig::SampleFrequencyIndex::k48000}},
-           }}));
-  ASSERT_THAT(expected_obus.at(kCodecConfigId).Initialize(), IsOk());
+void InitExpectedObuForAac(CodecConfigsById& expected_obus) {
+  auto codec_config = CodecConfigObu::Create(
+      ObuHeader(), kCodecConfigId,
+      {.codec_id = CodecConfig::kCodecIdAacLc,
+       .num_samples_per_frame = 1024,
+       .audio_roll_distance = -1,
+       .decoder_config = AacDecoderConfig{
+           .buffer_size_db_ = 0,
+           .max_bitrate_ = 0,
+           .average_bit_rate_ = 0,
+           .decoder_specific_info_{
+               .audio_specific_config =
+                   {.sample_frequency_index_ =
+                        AudioSpecificConfig::SampleFrequencyIndex::k48000}},
+       }});
+  ASSERT_THAT(codec_config, IsOk());
+  expected_obus.emplace(kCodecConfigId, *std::move(codec_config));
 }
 
-void InitMetadataForFlac(
-    ::google::protobuf::RepeatedPtrField<
-        iamf_tools_cli_proto::CodecConfigObuMetadata>& codec_config_metadata) {
+void FillMetadataForFlac(CodecConfigObuMetadata& codec_config_metadata) {
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       R"pb(
         codec_config_id: 200
@@ -196,22 +191,13 @@ void InitMetadataForFlac(
           audio_roll_distance: 0
           decoder_config_flac: {
             metadata_blocks: {
-              header: {
-                last_metadata_block_flag: true
-                block_type: FLAC_BLOCK_TYPE_STREAMINFO
-                metadata_data_block_length: 34
-              }
+              header: { block_type: FLAC_BLOCK_TYPE_STREAMINFO }
               stream_info {
                 minimum_block_size: 64
                 maximum_block_size: 64
-                minimum_frame_size: 0
-                maximum_frame_size: 0
                 sample_rate: 48000
-                number_of_channels: 1  # Flac interprets this as 2 channels.
-                bits_per_sample: 15    # Flac interprets this as 16 bits.
+                bits_per_sample: 15  # Flac interprets this as 16 bits.
                 total_samples_in_stream: 24000
-                md5_signature: "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-                               "\x00\x00\x00\x00\x00"
               }
             }
             flac_encoder_metadata { compression_level: 0 }
@@ -219,39 +205,16 @@ void InitMetadataForFlac(
           }
         }
       )pb",
-      codec_config_metadata.Add()));
-}
-
-void InitExpectedObuForFlac(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& expected_obus) {
-  expected_obus.emplace(
-      kCodecConfigId,
-      CodecConfigObu(
-          ObuHeader(), kCodecConfigId,
-          {.codec_id = CodecConfig::kCodecIdFlac,
-           .num_samples_per_frame = 64,
-           .audio_roll_distance = 0,
-           .decoder_config = FlacDecoderConfig{
-               {{.header = {.last_metadata_block_flag = true,
-                            .block_type = FlacMetaBlockHeader::kFlacStreamInfo,
-                            .metadata_data_block_length = 34},
-                 .payload = FlacMetaBlockStreamInfo{
-                     .minimum_block_size = 64,
-                     .maximum_block_size = 64,
-                     .sample_rate = 48000,
-                     .bits_per_sample = 15,
-                     .total_samples_in_stream = 24000}}}}}));
-  ASSERT_THAT(expected_obus.at(kCodecConfigId).Initialize(), IsOk());
+      &codec_config_metadata));
 }
 
 class CodecConfigGeneratorTest : public testing::Test {
  public:
   CodecConfigGeneratorTest() = default;
 
-  absl::StatusOr<absl::flat_hash_map<uint32_t, CodecConfigObu>>
-  InitAndGenerate() {
+  absl::StatusOr<CodecConfigsById> InitAndGenerate() {
     // Generate the OBUs.
-    absl::flat_hash_map<uint32_t, CodecConfigObu> output_obus;
+    CodecConfigsById output_obus;
     CodecConfigGenerator generator(codec_config_metadata_);
 
     if (const auto status = generator.Generate(output_obus); status.ok()) {
@@ -265,10 +228,10 @@ class CodecConfigGeneratorTest : public testing::Test {
   ::google::protobuf::RepeatedPtrField<
       iamf_tools_cli_proto::CodecConfigObuMetadata>
       codec_config_metadata_;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> expected_obus_;
+  CodecConfigsById expected_obus_;
 };
 
-TEST_F(CodecConfigGeneratorTest, SucceedsGeneratingNoCodecConfigObus) {
+TEST_F(CodecConfigGeneratorTest, SucceedsGeneratingNoCodecConfigsById) {
   codec_config_metadata_.Clear();
 
   const auto output_obus = InitAndGenerate();
@@ -295,7 +258,7 @@ TEST_F(CodecConfigGeneratorTest, InvalidLpcmDecoderConfigIsMissing) {
       .mutable_codec_config()
       ->clear_decoder_config_lpcm();
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, ConfiguresRedundantCopy) {
@@ -315,17 +278,17 @@ TEST_F(CodecConfigGeneratorTest, ConfiguresExtensionHeader) {
   // Reconfigure the OBU to have an extension header.
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       R"pb(
-        obu_extension_flag: true
-        extension_header_size: 5
-        extension_header_bytes: "extra"
+        obu_extension_flag: true extension_header_bytes: "extra"
       )pb",
       codec_config_metadata_.at(0).mutable_obu_header()));
 
   const auto output_obus = InitAndGenerate();
   ASSERT_THAT(output_obus, IsOk());
 
-  EXPECT_EQ(output_obus->at(kCodecConfigId).header_.obu_extension_flag, true);
-  EXPECT_EQ(output_obus->at(kCodecConfigId).header_.extension_header_size, 5);
+  EXPECT_EQ(output_obus->at(kCodecConfigId).header_.GetExtensionHeaderFlag(),
+            true);
+  EXPECT_EQ(output_obus->at(kCodecConfigId).header_.GetExtensionHeaderSize(),
+            5);
   EXPECT_EQ(output_obus->at(kCodecConfigId).header_.extension_header_bytes,
             std::vector<uint8_t>({'e', 'x', 't', 'r', 'a'}));
 }
@@ -353,7 +316,7 @@ TEST_F(CodecConfigGeneratorTest, FailsForUnknownSampleFormatFlags) {
       ->mutable_decoder_config_lpcm()
       ->set_sample_format_flags(iamf_tools_cli_proto::LPCM_INVALID);
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, DeprecatedCodecIdIsNotSupported) {
@@ -362,7 +325,7 @@ TEST_F(CodecConfigGeneratorTest, DeprecatedCodecIdIsNotSupported) {
   codec_config_metadata_.at(0).mutable_codec_config()->set_deprecated_codec_id(
       CodecConfig::kCodecIdLpcm);
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, FailsForUnknownCodecId) {
@@ -370,14 +333,14 @@ TEST_F(CodecConfigGeneratorTest, FailsForUnknownCodecId) {
   codec_config_metadata_.at(0).mutable_codec_config()->set_codec_id(
       iamf_tools_cli_proto::CODEC_ID_INVALID);
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, FailsWhenCodecIdIsMissing) {
   InitMetadataForLpcm(codec_config_metadata_);
   codec_config_metadata_.at(0).mutable_codec_config()->clear_codec_id();
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, FailsWhenRollDistanceIsTooLarge) {
@@ -388,7 +351,7 @@ TEST_F(CodecConfigGeneratorTest, FailsWhenRollDistanceIsTooLarge) {
   codec_config->set_audio_roll_distance(std::numeric_limits<int16_t>::max() +
                                         1);
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, GeneratesObuForOpus) {
@@ -449,7 +412,7 @@ TEST_F(CodecConfigGeneratorTest,
       .mutable_codec_config()
       ->set_automatically_override_codec_delay(true);
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, OverridesIncorrectAudioRollDistance) {
@@ -603,7 +566,7 @@ TEST_F(CodecConfigGeneratorTest, InvalidOpusDecoderConfigIsMissing) {
       .mutable_codec_config()
       ->clear_decoder_config_opus();
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, GeneratesObuForAac) {
@@ -623,7 +586,7 @@ TEST_F(CodecConfigGeneratorTest, InvalidWhenDecoderSpecificInfoIsMissing) {
       ->mutable_decoder_config_aac()
       ->clear_decoder_specific_info();
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, IamfAacFixedFieldsMayBeOmitted) {
@@ -793,7 +756,7 @@ TEST_F(CodecConfigGeneratorTest, InvalidUnknownSamplingFrequencyIndex) {
       ->set_sample_frequency_index(
           iamf_tools_cli_proto::AAC_SAMPLE_FREQUENCY_INDEX_INVALID);
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
 TEST_F(CodecConfigGeneratorTest, ConfiguresAacWithImplicitSamplingFrequency) {
@@ -816,30 +779,53 @@ TEST_F(CodecConfigGeneratorTest, ConfiguresAacWithImplicitSamplingFrequency) {
             AudioSpecificConfig::SampleFrequencyIndex::k24000);
 }
 
-TEST_F(CodecConfigGeneratorTest, ConfiguresAacWithExplicitSamplingFrequency) {
-  InitMetadataForAac(codec_config_metadata_);
-  codec_config_metadata_.at(0)
+TEST(Generate, InvalidForUnexpectedSamplingFrequency) {
+  CodecConfigMetadatas codec_config_metadatas;
+  InitMetadataForAac(codec_config_metadatas);
+  codec_config_metadatas.at(0)
       .mutable_codec_config()
       ->mutable_decoder_config_aac()
       ->mutable_decoder_specific_info()
       ->set_sample_frequency_index(
           iamf_tools_cli_proto::AAC_SAMPLE_FREQUENCY_INDEX_ESCAPE_VALUE);
-  codec_config_metadata_.at(0)
+  codec_config_metadatas.at(0)
       .mutable_codec_config()
       ->mutable_decoder_config_aac()
       ->mutable_decoder_specific_info()
       ->set_sampling_frequency(9876);
 
-  const auto output_obus = InitAndGenerate();
-  ASSERT_THAT(output_obus, IsOk());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+  CodecConfigsById output_obus;
+
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), Not(IsOk()));
+}
+
+TEST(Generate,
+     InfersSamplingFrequencyForDeprecatedSamplingFrequencyEscapeValue) {
+  CodecConfigMetadatas codec_config_metadatas;
+  InitMetadataForAac(codec_config_metadatas);
+  codec_config_metadatas.at(0)
+      .mutable_codec_config()
+      ->mutable_decoder_config_aac()
+      ->mutable_decoder_specific_info()
+      ->set_sample_frequency_index(
+          iamf_tools_cli_proto::AAC_SAMPLE_FREQUENCY_INDEX_ESCAPE_VALUE);
+  codec_config_metadatas.at(0)
+      .mutable_codec_config()
+      ->mutable_decoder_config_aac()
+      ->mutable_decoder_specific_info()
+      ->set_sampling_frequency(48000);
+
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
 
   const auto& audio_specific_config =
       std::get<AacDecoderConfig>(
-          output_obus->at(kCodecConfigId).GetCodecConfig().decoder_config)
+          output_obus.at(kCodecConfigId).GetCodecConfig().decoder_config)
           .decoder_specific_info_.audio_specific_config;
   EXPECT_EQ(audio_specific_config.sample_frequency_index_,
-            AudioSpecificConfig::SampleFrequencyIndex::kEscapeValue);
-  EXPECT_EQ(audio_specific_config.sampling_frequency_, 9876);
+            AudioSpecificConfig::SampleFrequencyIndex::k48000);
 }
 
 TEST_F(CodecConfigGeneratorTest, InvalidAacDecoderConfigIsMissing) {
@@ -850,39 +836,101 @@ TEST_F(CodecConfigGeneratorTest, InvalidAacDecoderConfigIsMissing) {
       .mutable_codec_config()
       ->clear_decoder_config_aac();
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  EXPECT_THAT(InitAndGenerate(), Not(IsOk()));
 }
 
-TEST_F(CodecConfigGeneratorTest, GeneratesObuForFlac) {
-  InitMetadataForFlac(codec_config_metadata_);
-  InitExpectedObuForFlac(expected_obus_);
+TEST(Generate, FillsTopLevelFieldsForFlac) {
+  CodecConfigMetadatas codec_config_metadatas;
+  FillMetadataForFlac(*codec_config_metadatas.Add());
 
-  const auto output_obus = InitAndGenerate();
-  ASSERT_THAT(output_obus, IsOk());
+  CodecConfigsById output_obus;
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
 
-  EXPECT_EQ(*output_obus, expected_obus_);
+  EXPECT_TRUE(output_obus.contains(kCodecConfigId));
+  const auto& codec_config = output_obus.at(kCodecConfigId).GetCodecConfig();
+  EXPECT_EQ(codec_config.num_samples_per_frame, 64);
+  EXPECT_EQ(codec_config.audio_roll_distance, 0);
 }
 
-TEST_F(CodecConfigGeneratorTest, IamfFlacFixedFieldsMayBeOmitted) {
-  InitMetadataForFlac(codec_config_metadata_);
-  // Some fields are fixed in IAMF. It is OK to omit these from the input data.
-  auto* stream_info = codec_config_metadata_.at(0)
-                          .mutable_codec_config()
+TEST(Generate, FillsStreamInfoForFlac) {
+  CodecConfigMetadatas codec_config_metadatas;
+  FillMetadataForFlac(*codec_config_metadatas.Add());
+
+  CodecConfigsById output_obus;
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
+
+  EXPECT_TRUE(output_obus.contains(kCodecConfigId));
+  auto* decoder_config = std::get_if<FlacDecoderConfig>(
+      &output_obus.at(kCodecConfigId).GetCodecConfig().decoder_config);
+  ASSERT_NE(decoder_config, nullptr);
+  EXPECT_EQ(decoder_config->metadata_blocks_.size(), 1);
+  EXPECT_EQ(decoder_config->metadata_blocks_[0].header.block_type,
+            FlacMetaBlockHeader::kFlacStreamInfo);
+  auto* stream_info = std::get_if<FlacMetaBlockStreamInfo>(
+      &decoder_config->metadata_blocks_[0].payload);
+  ASSERT_NE(stream_info, nullptr);
+  EXPECT_EQ(stream_info->minimum_block_size, 64);
+  EXPECT_EQ(stream_info->maximum_block_size, 64);
+  EXPECT_EQ(stream_info->sample_rate, 48000);
+  EXPECT_EQ(stream_info->bits_per_sample, 15);
+  EXPECT_EQ(stream_info->total_samples_in_stream, 24000);
+  EXPECT_EQ(stream_info->minimum_frame_size,
+            FlacStreamInfoLooseConstraints::kMinFrameSize);
+  EXPECT_EQ(stream_info->maximum_frame_size,
+            FlacStreamInfoLooseConstraints::kMaxFrameSize);
+  EXPECT_EQ(stream_info->number_of_channels,
+            FlacStreamInfoStrictConstraints::kNumberOfChannels);
+  EXPECT_EQ(stream_info->md5_signature,
+            FlacStreamInfoLooseConstraints::kMd5Signature);
+}
+
+TEST(Generate, IamfFlacFixedFieldsMayBeIncluded) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  // Some fields are fixed in IAMF, and default to the fixed value. It's OK to
+  // explicitly set these fields
+  auto* stream_info = codec_config_metadata.mutable_codec_config()
                           ->mutable_decoder_config_flac()
-                          ->mutable_metadata_blocks(0);
-  stream_info->mutable_stream_info()->clear_minimum_frame_size();
-  stream_info->mutable_stream_info()->clear_maximum_frame_size();
-  stream_info->mutable_stream_info()->clear_number_of_channels();
-  stream_info->mutable_stream_info()->clear_md5_signature();
-  InitExpectedObuForFlac(expected_obus_);
+                          ->mutable_metadata_blocks(0)
+                          ->mutable_stream_info();
+  stream_info->set_minimum_block_size(
+      FlacStreamInfoLooseConstraints::kMinFrameSize);
+  stream_info->set_maximum_block_size(
+      FlacStreamInfoLooseConstraints::kMaxFrameSize);
+  stream_info->set_number_of_channels(
+      FlacStreamInfoStrictConstraints::kNumberOfChannels);
+  stream_info->set_md5_signature(
+      FlacStreamInfoLooseConstraints::kMd5Signature.data(),
+      FlacStreamInfoLooseConstraints::kMd5Signature.size());
 
-  const auto output_obus = InitAndGenerate();
-  ASSERT_THAT(output_obus, IsOk());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
 
-  EXPECT_EQ(*output_obus, expected_obus_);
+  ASSERT_TRUE(output_obus.contains(kCodecConfigId));
+  const auto* decoder_config = std::get_if<FlacDecoderConfig>(
+      &output_obus.at(kCodecConfigId).GetCodecConfig().decoder_config);
+  ASSERT_NE(decoder_config, nullptr);
+  const auto* stream_info_block = std::get_if<FlacMetaBlockStreamInfo>(
+      &decoder_config->metadata_blocks_[0].payload);
+  ASSERT_NE(stream_info_block, nullptr);
+  EXPECT_EQ(stream_info_block->minimum_frame_size,
+            FlacStreamInfoLooseConstraints::kMinFrameSize);
+  EXPECT_EQ(stream_info_block->maximum_frame_size,
+            FlacStreamInfoLooseConstraints::kMaxFrameSize);
+  EXPECT_EQ(stream_info_block->number_of_channels,
+            FlacStreamInfoStrictConstraints::kNumberOfChannels);
+  EXPECT_EQ(stream_info_block->md5_signature,
+            FlacStreamInfoLooseConstraints::kMd5Signature);
 }
 
-TEST_F(CodecConfigGeneratorTest, ObeysInvalidFlacStreamInfo) {
+TEST(Generate, ObeysInvalidFlacStreamInfo) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
   // IAMF requires several fields in the Stream Info block are fixed. The
   // generator does not validate OBU requirements.
   const uint32_t kInvalidMinimumFrameSize = 99;
@@ -897,9 +945,7 @@ TEST_F(CodecConfigGeneratorTest, ObeysInvalidFlacStreamInfo) {
   const std::array<uint8_t, 16> kInvalidMd5Signature = {1};
   ASSERT_NE(kInvalidMd5Signature,
             FlacStreamInfoLooseConstraints::kMd5Signature);
-  InitMetadataForFlac(codec_config_metadata_);
-  auto* stream_info_metadata = codec_config_metadata_.at(0)
-                                   .mutable_codec_config()
+  auto* stream_info_metadata = codec_config_metadata.mutable_codec_config()
                                    ->mutable_decoder_config_flac()
                                    ->mutable_metadata_blocks(0)
                                    ->mutable_stream_info();
@@ -908,155 +954,194 @@ TEST_F(CodecConfigGeneratorTest, ObeysInvalidFlacStreamInfo) {
   stream_info_metadata->set_number_of_channels(kInvalidNumberOfChannels);
   stream_info_metadata->set_md5_signature(kInvalidMd5Signature.data(),
                                           kInvalidMd5Signature.size());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
 
-  const auto output_obus = InitAndGenerate();
-  ASSERT_THAT(output_obus, IsOk());
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
 
-  const auto& stream_info = std::get<FlacMetaBlockStreamInfo>(
-      std::get<FlacDecoderConfig>(
-          output_obus->at(kCodecConfigId).GetCodecConfig().decoder_config)
-          .metadata_blocks_[0]
-          .payload);
-  EXPECT_EQ(stream_info.minimum_frame_size, kInvalidMinimumFrameSize);
-  EXPECT_EQ(stream_info.maximum_frame_size, kInvalidMaximumFrameSize);
-  EXPECT_EQ(stream_info.number_of_channels, kInvalidNumberOfChannels);
-  EXPECT_EQ(stream_info.md5_signature, kInvalidMd5Signature);
+  ASSERT_TRUE(output_obus.contains(kCodecConfigId));
+  const auto* decoder_config = std::get_if<FlacDecoderConfig>(
+      &output_obus.at(kCodecConfigId).GetCodecConfig().decoder_config);
+  ASSERT_NE(decoder_config, nullptr);
+  const auto* stream_info = std::get_if<FlacMetaBlockStreamInfo>(
+      &decoder_config->metadata_blocks_[0].payload);
+  ASSERT_NE(stream_info, nullptr);
+  EXPECT_EQ(stream_info->minimum_frame_size, kInvalidMinimumFrameSize);
+  EXPECT_EQ(stream_info->maximum_frame_size, kInvalidMaximumFrameSize);
+  EXPECT_EQ(stream_info->number_of_channels, kInvalidNumberOfChannels);
+  EXPECT_EQ(stream_info->md5_signature, kInvalidMd5Signature);
 }
 
-TEST_F(CodecConfigGeneratorTest, ConfiguresFlacWithExtraBlocks) {
-  InitMetadataForFlac(codec_config_metadata_);
-  codec_config_metadata_.at(0)
-      .mutable_codec_config()
+TEST(Generate, ConfiguresFlacWithExtraBlocks) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  codec_config_metadata.mutable_codec_config()
       ->mutable_decoder_config_flac()
       ->mutable_metadata_blocks(0)
       ->mutable_header()
       ->set_last_metadata_block_flag(false);
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       R"pb(
-        header: {
-          last_metadata_block_flag: true
-          block_type: FLAC_BLOCK_TYPE_PICTURE
-          metadata_data_block_length: 3
-        }
+        header: { block_type: FLAC_BLOCK_TYPE_PICTURE }
         generic_block: "abc"
       )pb",
-      codec_config_metadata_.at(0)
-          .mutable_codec_config()
+      codec_config_metadata.mutable_codec_config()
           ->mutable_decoder_config_flac()
           ->add_metadata_blocks()));
-  const auto kExpectedPictureBlock = FlacMetadataBlock{
-      .header = {.last_metadata_block_flag = true,
-                 .block_type = FlacMetaBlockHeader::kFlacPicture,
-                 .metadata_data_block_length = 3},
-      .payload = std::vector<uint8_t>({'a', 'b', 'c'})};
+  const auto kExpectedPictureBlock =
+      FlacMetadataBlock{.header =
+                            {
+                                .block_type = FlacMetaBlockHeader::kFlacPicture,
+                            },
+                        .payload = std::vector<uint8_t>({'a', 'b', 'c'})};
 
-  const auto output_obus = InitAndGenerate();
-  ASSERT_THAT(output_obus, IsOk());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
 
   const auto& decoder_config = std::get<FlacDecoderConfig>(
-      output_obus->at(kCodecConfigId).GetCodecConfig().decoder_config);
+      output_obus.at(kCodecConfigId).GetCodecConfig().decoder_config);
   ASSERT_EQ(decoder_config.metadata_blocks_.size(), 2);
 
   EXPECT_EQ(decoder_config.metadata_blocks_[0].header.block_type,
             FlacMetaBlockHeader::kFlacStreamInfo);
-  EXPECT_EQ(decoder_config.metadata_blocks_[0].header.last_metadata_block_flag,
-            false);
   EXPECT_EQ(decoder_config.metadata_blocks_[1], kExpectedPictureBlock);
 }
 
-TEST_F(CodecConfigGeneratorTest, FailsWhenMd5SignatureIsNotSixteenBytes) {
-  InitMetadataForFlac(codec_config_metadata_);
-  codec_config_metadata_.at(0)
-      .mutable_codec_config()
+TEST(Generate, IgnoresDeprecatedMetadataDataBlockLength) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  codec_config_metadata.mutable_codec_config()
+      ->mutable_decoder_config_flac()
+      ->mutable_metadata_blocks(0)
+      ->mutable_header()
+      ->set_metadata_data_block_length(std::numeric_limits<uint32_t>::max());
+
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
+
+  const auto& decoder_config = std::get<FlacDecoderConfig>(
+      output_obus.at(kCodecConfigId).GetCodecConfig().decoder_config);
+  EXPECT_EQ(decoder_config.metadata_blocks_.size(), 1);
+}
+
+TEST(Generate, IgnoresDeprecatedLastMetadataBlockFlag) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  codec_config_metadata.mutable_codec_config()
+      ->mutable_decoder_config_flac()
+      ->mutable_metadata_blocks(0)
+      ->mutable_header()
+      ->set_last_metadata_block_flag(false);
+
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), IsOk());
+
+  const auto& decoder_config = std::get<FlacDecoderConfig>(
+      output_obus.at(kCodecConfigId).GetCodecConfig().decoder_config);
+  EXPECT_EQ(decoder_config.metadata_blocks_.size(), 1);
+}
+
+TEST(Generate, FailsWhenFlacMd5SignatureIsNotSixteenBytes) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  codec_config_metadata.mutable_codec_config()
       ->mutable_decoder_config_flac()
       ->mutable_metadata_blocks(0)
       ->mutable_stream_info()
       ->mutable_md5_signature()
       ->assign("0");
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), Not(IsOk()));
 }
 
-TEST_F(CodecConfigGeneratorTest, InvalidUnknownBlockType) {
-  InitMetadataForFlac(codec_config_metadata_);
-  codec_config_metadata_.at(0)
-      .mutable_codec_config()
+TEST(Generate, InvalidUnknownBlockType) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  codec_config_metadata.mutable_codec_config()
       ->mutable_decoder_config_flac()
       ->mutable_metadata_blocks(0)
       ->mutable_header()
       ->set_last_metadata_block_flag(false);
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       R"pb(
-        header: {
-          last_metadata_block_flag: true
-          block_type: FLAC_BLOCK_TYPE_INVALID
-          metadata_data_block_length: 0
-        }
+        header: { block_type: FLAC_BLOCK_TYPE_INVALID }
       )pb",
-      codec_config_metadata_.at(0)
-          .mutable_codec_config()
+      codec_config_metadata.mutable_codec_config()
           ->mutable_decoder_config_flac()
           ->add_metadata_blocks()));
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), Not(IsOk()));
 }
 
-TEST_F(CodecConfigGeneratorTest, InvalidMissingGenericBlock) {
-  InitMetadataForFlac(codec_config_metadata_);
-  codec_config_metadata_.at(0)
-      .mutable_codec_config()
+TEST(Generate, InvalidMissingGenericBlock) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  codec_config_metadata.mutable_codec_config()
       ->mutable_decoder_config_flac()
       ->mutable_metadata_blocks(0)
       ->mutable_header()
       ->set_last_metadata_block_flag(false);
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       R"pb(
-        header: {
-          last_metadata_block_flag: true
-          block_type: FLAC_BLOCK_TYPE_PICTURE
-          metadata_data_block_length: 3
-        }
+        header: { block_type: FLAC_BLOCK_TYPE_PICTURE }
+        # Missing generic_block
       )pb",
-      codec_config_metadata_.at(0)
-          .mutable_codec_config()
+      codec_config_metadata.mutable_codec_config()
           ->mutable_decoder_config_flac()
           ->add_metadata_blocks()));
-  ASSERT_FALSE(codec_config_metadata_.at(0)
-                   .codec_config()
-                   .decoder_config_flac()
-                   .metadata_blocks(1)
-                   .has_generic_block());
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), Not(IsOk()));
 }
 
-TEST_F(CodecConfigGeneratorTest, InvalidFlacDecoderConfigIsMissing) {
-  InitMetadataForFlac(codec_config_metadata_);
-  ASSERT_EQ(codec_config_metadata_.at(0).codec_config().codec_id(),
-            iamf_tools_cli_proto::CODEC_ID_FLAC);
-  codec_config_metadata_.at(0)
-      .mutable_codec_config()
-      ->clear_decoder_config_flac();
+TEST(Generate, InvalidFlacDecoderConfigIsMissing) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  codec_config_metadata.mutable_codec_config()->clear_decoder_config_flac();
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), Not(IsOk()));
 }
 
-TEST_F(CodecConfigGeneratorTest, InvalidMissingStreamInfoBlock) {
-  InitMetadataForFlac(codec_config_metadata_);
-  ASSERT_EQ(codec_config_metadata_.at(0)
-                .codec_config()
+TEST(Generate, InvalidMissingStreamInfoBlock) {
+  CodecConfigMetadatas codec_config_metadatas;
+  CodecConfigObuMetadata& codec_config_metadata = *codec_config_metadatas.Add();
+  FillMetadataForFlac(codec_config_metadata);
+  ASSERT_EQ(codec_config_metadata.codec_config()
                 .decoder_config_flac()
                 .metadata_blocks(0)
                 .header()
                 .block_type(),
             iamf_tools_cli_proto::FLAC_BLOCK_TYPE_STREAMINFO);
-  codec_config_metadata_.at(0)
-      .mutable_codec_config()
+  codec_config_metadata.mutable_codec_config()
       ->mutable_decoder_config_flac()
       ->mutable_metadata_blocks(0)
       ->clear_stream_info();
 
-  EXPECT_FALSE(InitAndGenerate().ok());
+  CodecConfigGenerator codec_config_generator(codec_config_metadatas);
+
+  CodecConfigsById output_obus;
+  EXPECT_THAT(codec_config_generator.Generate(output_obus), Not(IsOk()));
 }
 
 }  // namespace

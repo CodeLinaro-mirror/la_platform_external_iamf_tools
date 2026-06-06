@@ -15,7 +15,6 @@
 #include <memory>
 #include <vector>
 
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -24,11 +23,13 @@
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/decoder_config/aac_decoder_config.h"
 #include "iamf/obu/obu_header.h"
+#include "iamf/obu/substream_channel_count.h"
 
 namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
 
 constexpr bool kOverrideAudioRollDistance = true;
 constexpr bool kIgnoredValidatePreskip = true;
@@ -40,7 +41,6 @@ class AacEncoderTest : public EncoderTestBase, public testing::Test {
     aac_encoder_metadata_.set_enable_afterburner(true);
     aac_encoder_metadata_.set_signaling_mode(2);
     num_samples_per_frame_ = 1024;
-    input_sample_size_ = 16;
   }
 
   ~AacEncoderTest() = default;
@@ -53,11 +53,12 @@ class AacEncoderTest : public EncoderTestBase, public testing::Test {
                               .num_samples_per_frame = num_samples_per_frame_,
                               .decoder_config = aac_decoder_config_};
 
-    CodecConfigObu codec_config(ObuHeader(), 0, temp);
-    ASSERT_THAT(codec_config.Initialize(kOverrideAudioRollDistance), IsOk());
+    auto codec_config = CodecConfigObu::Create(ObuHeader(), 0, temp,
+                                               kOverrideAudioRollDistance);
+    ASSERT_THAT(codec_config, IsOk());
 
-    encoder_ = std::make_unique<AacEncoder>(aac_encoder_metadata_, codec_config,
-                                            num_channels_);
+    encoder_ = std::make_unique<AacEncoder>(aac_encoder_metadata_,
+                                            *codec_config, channel_count_);
   }
 
   AacDecoderConfig aac_decoder_config_ = {
@@ -81,7 +82,8 @@ TEST_F(AacEncoderTest, FramesAreInOrder) {
   const int kNumFrames = 100;
   for (int i = 0; i < kNumFrames; i++) {
     EncodeAudioFrame(std::vector<std::vector<int32_t>>(
-        num_channels_, std::vector<int32_t>(num_samples_per_frame_, i)));
+        channel_count_.num_channels(),
+        std::vector<int32_t>(num_samples_per_frame_, i)));
   }
   FinalizeAndValidateOrderOnly(kNumFrames);
 }
@@ -105,14 +107,14 @@ TEST_F(AacEncoderTest, InitFailsWithInvalidBitrateMode) {
   aac_encoder_metadata_.set_bitrate_mode(-1);
   ConstructEncoder();
 
-  EXPECT_FALSE(encoder_->Initialize(kIgnoredValidatePreskip).ok());
+  EXPECT_THAT(encoder_->Initialize(kIgnoredValidatePreskip), Not(IsOk()));
 }
 
 TEST_F(AacEncoderTest, InitFailsWithInvalidSignalingMode) {
   aac_encoder_metadata_.set_signaling_mode(-1);
   ConstructEncoder();
 
-  EXPECT_FALSE(encoder_->Initialize(kIgnoredValidatePreskip).ok());
+  EXPECT_THAT(encoder_->Initialize(kIgnoredValidatePreskip), Not(IsOk()));
 }
 
 }  // namespace

@@ -17,7 +17,6 @@
 #include <numeric>
 #include <vector>
 
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
@@ -33,6 +32,7 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
 
 TEST(AudioFrameConstructor, SetsImplicitObuType0) {
   AudioFrameObu obu({}, /*audio_substream_id=*/0, {});
@@ -144,13 +144,12 @@ TEST_F(AudioFrameObuTest, AudioFrameEmpty) {
 }
 
 TEST_F(AudioFrameObuTest, VaryMostLegalFields) {
-  header_ = ObuHeader{.obu_redundant_copy = false,
-                      .obu_trimming_status_flag = true,
-                      .obu_extension_flag = true,
-                      .num_samples_to_trim_at_end = 128,
-                      .num_samples_to_trim_at_start = 256,
-                      .extension_header_size = 3,
-                      .extension_header_bytes = {'a', 'b', 'c'}};
+  header_ =
+      ObuHeader{.obu_redundant_copy = false,
+                .type_specific_flag = true,
+                .num_samples_to_trim_at_end = 128,
+                .num_samples_to_trim_at_start = 256,
+                .extension_header_bytes = std::vector<uint8_t>{'a', 'b', 'c'}};
   leb_generator_ =
       LebGenerator::Create(LebGenerator::GenerationMode::kFixedSize, 5);
   audio_substream_id_ = 512;
@@ -197,7 +196,7 @@ TEST_F(AudioFrameObuTest, AudioFrameLarge) {
 }
 
 TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagAtEnd) {
-  header_.obu_trimming_status_flag = 1;
+  header_.type_specific_flag = 1;
   header_.num_samples_to_trim_at_end = 1;
   header_.num_samples_to_trim_at_start = 0;
 
@@ -215,7 +214,7 @@ TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagAtEnd) {
 }
 
 TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagNumSamplesMaximum) {
-  header_.obu_trimming_status_flag = 1;
+  header_.type_specific_flag = 1;
   header_.num_samples_to_trim_at_end = std::numeric_limits<uint32_t>::max();
   header_.num_samples_to_trim_at_start = std::numeric_limits<uint32_t>::max();
 
@@ -233,7 +232,7 @@ TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagNumSamplesMaximum) {
 }
 
 TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagAtStart) {
-  header_.obu_trimming_status_flag = 1;
+  header_.type_specific_flag = 1;
   header_.num_samples_to_trim_at_end = 0;
   header_.num_samples_to_trim_at_start = 1;
 
@@ -251,7 +250,7 @@ TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagAtStart) {
 }
 
 TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagBothStartAndEnd) {
-  header_.obu_trimming_status_flag = 1;
+  header_.type_specific_flag = 1;
   header_.num_samples_to_trim_at_end = 1;
   header_.num_samples_to_trim_at_start = 1;
 
@@ -269,8 +268,6 @@ TEST_F(AudioFrameObuTest, ObuTrimmingStatusFlagBothStartAndEnd) {
 }
 
 TEST_F(AudioFrameObuTest, ExtensionHeader) {
-  header_.obu_extension_flag = 1;
-  header_.extension_header_size = 5;
   header_.extension_header_bytes = {'e', 'x', 't', 'r', 'a'};
 
   expected_header_ = {kObuIaAudioFrameId0 << 3 | kObuExtensionFlagBitMask,
@@ -288,7 +285,7 @@ TEST_F(AudioFrameObuTest, ValidateAndWriteObuFailsWithIllegalRedundantCopy) {
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 // --- Begin CreateFromBuffer tests ---
@@ -334,7 +331,7 @@ TEST(CreateFromBuffer, FailsWithPayloadSizeTooLarge) {
   ObuHeader header = {.obu_type = kObuIaAudioFrame};  // Requires explicit ID.
   int64_t obu_payload_size = 7;
   auto obu = AudioFrameObu::CreateFromBuffer(header, obu_payload_size, *buffer);
-  EXPECT_FALSE(obu.ok());
+  EXPECT_THAT(obu, Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, FailsWithPayloadSizeZero) {
@@ -348,7 +345,7 @@ TEST(CreateFromBuffer, FailsWithPayloadSizeZero) {
   ObuHeader header = {.obu_type = kObuIaAudioFrame};  // Requires explicit ID.
   int64_t obu_payload_size = 0;
   auto obu = AudioFrameObu::CreateFromBuffer(header, obu_payload_size, *buffer);
-  EXPECT_FALSE(obu.ok());
+  EXPECT_THAT(obu, Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, FailsWithPayloadSizeLessThanSizeUsedById) {
@@ -361,7 +358,7 @@ TEST(CreateFromBuffer, FailsWithPayloadSizeLessThanSizeUsedById) {
   ObuHeader header = {.obu_type = kObuIaAudioFrame};  // Requires explicit ID.
   int64_t obu_payload_size = 2;  // Less than the 3 used for the ID.
   auto obu = AudioFrameObu::CreateFromBuffer(header, obu_payload_size, *buffer);
-  EXPECT_FALSE(obu.ok());
+  EXPECT_THAT(obu, Not(IsOk()));
 }
 
 TEST(CreateFromBuffer, FailsWithNegativePayloadSize) {
@@ -372,7 +369,7 @@ TEST(CreateFromBuffer, FailsWithNegativePayloadSize) {
   ObuHeader header = {.obu_type = kObuIaAudioFrameId0};  // ID from OBU type.
   int64_t obu_payload_size = -1;
   auto obu = AudioFrameObu::CreateFromBuffer(header, obu_payload_size, *buffer);
-  EXPECT_FALSE(obu.ok());
+  EXPECT_THAT(obu, Not(IsOk()));
 }
 
 }  // namespace

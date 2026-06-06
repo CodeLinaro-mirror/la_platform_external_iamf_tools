@@ -25,6 +25,7 @@ namespace adm_to_user_metadata {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
 
 using testing::ElementsAreArray;
 
@@ -33,9 +34,9 @@ constexpr absl::string_view kAudioPackFormatIdMono = "AP_00010001";
 constexpr int kImportanceThreshold = 0;
 
 TEST(ParseXmlToAdm, InvalidXml) {
-  EXPECT_FALSE(ParseXmlToAdm(R"xml(<open_tag> </mismatching_close_tag>)xml",
-                             kImportanceThreshold, kAdmFileTypeDefault)
-                   .ok());
+  EXPECT_THAT(ParseXmlToAdm(R"xml(<open_tag> </mismatching_close_tag>)xml",
+                            kImportanceThreshold, kAdmFileTypeDefault),
+              Not(IsOk()));
 }
 
 TEST(ParseXmlToAdm, LoadsAudioProgrammes) {
@@ -241,18 +242,18 @@ TEST(ParseXmlToAdm, InvalidWhenImportanceIsNonInteger) {
     <audioObject importance="1.1"/>
   )xml";
 
-  EXPECT_FALSE(
-      ParseXmlToAdm(xml, /*importance_threshold=*/10, kAdmFileTypeDefault)
-          .ok());
+  EXPECT_THAT(
+      ParseXmlToAdm(xml, /*importance_threshold=*/10, kAdmFileTypeDefault),
+      Not(IsOk()));
 }
 
 TEST(ParseXmlToAdm, InvalidWhenGainIsNonFloat) {
-  EXPECT_FALSE(ParseXmlToAdm(R"xml(
+  EXPECT_THAT(ParseXmlToAdm(R"xml(
     <audioObject>
       <gain>1-1</gain>
     </audioObject>)xml",
-                             /*importance_threshold=*/10, kAdmFileTypeDefault)
-                   .ok());
+                            /*importance_threshold=*/10, kAdmFileTypeDefault),
+              Not(IsOk()));
 }
 
 TEST(ParseXmlToAdm, SetsExplicitLoudnessValuesAsFloat) {
@@ -275,13 +276,13 @@ TEST(ParseXmlToAdm, SetsExplicitLoudnessValuesAsFloat) {
 }
 
 TEST(ParseXmlToAdm, InvalidWhenFloatCannotBeParsed) {
-  EXPECT_FALSE(ParseXmlToAdm(
-                   R"xml(
+  EXPECT_THAT(ParseXmlToAdm(
+                  R"xml(
         <audioProgramme>
           <integratedLoudness>1.1q</integratedLoudness>
         </audioProgramme>)xml",
-                   kImportanceThreshold, kAdmFileTypeDefault)
-                   .ok());
+                  kImportanceThreshold, kAdmFileTypeDefault),
+              Not(IsOk()));
 }
 
 TEST(ParseXmlToAdm, DefaultLoudnessValues) {
@@ -304,6 +305,42 @@ TEST(ParseXmlToAdm, DefaultLoudnessValues) {
   // will set them to `std::nullopt` if they are not present in the XML.
   EXPECT_FALSE(loudness_metadata.dialogue_loudness.has_value());
   EXPECT_FALSE(loudness_metadata.max_true_peak.has_value());
+}
+
+// Tests that malformed ADM timing formats (e.g., 'XX:XX:XX' instead of
+// '00:00:00.00000') are gracefully caught and returned as an
+// absl::InvalidArgumentError instead of crashing the program by throwing an
+// unhandled C++ exception through the Expat XML parser's C callbacks.
+TEST(ParseXmlToAdm, InvalidTimingFormat) {
+  const std::string xml = R"xml(
+    <audioChannelFormat audioChannelFormatID="AC_00010001" audioChannelFormatName="FrontLeft">
+      <audioBlockFormat audioBlockFormatID="AB_00010001_00000001"
+                       rtime="XX:XX:XX"
+                       duration="00:00:01.00000">
+      </audioBlockFormat>
+    </audioChannelFormat>
+  )xml";
+
+  const auto adm =
+      ParseXmlToAdm(xml, kImportanceThreshold, kAdmFileTypeDefault);
+  EXPECT_THAT(adm, Not(IsOk()));
+  if (!adm.ok()) {
+    EXPECT_THAT(adm.status().message(),
+                testing::HasSubstr("Failed to parse hour"));
+  }
+}
+
+TEST(ParseXmlToAdm, FailsOnCustomEntityDeclaration) {
+  const std::string xml = R"xml(
+    <?xml version="1.0"?>
+    <!DOCTYPE test [
+      <!ENTITY custom_entity "This is a custom entity">
+    ]>
+    <topLevelElement>&custom_entity;</topLevelElement>
+  )xml";
+
+  EXPECT_THAT(ParseXmlToAdm(xml, kImportanceThreshold, kAdmFileTypeDefault),
+              Not(IsOk()));
 }
 
 }  // namespace

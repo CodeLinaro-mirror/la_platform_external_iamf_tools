@@ -16,9 +16,10 @@
 #include <cstdint>
 #include <vector>
 
-#include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/types/span.h"
+#include "iamf/obu/substream_channel_count.h"
+#include "iamf/obu/types.h"
 
 namespace iamf_tools {
 
@@ -28,16 +29,14 @@ class DecoderBase {
  public:
   /*!\brief Constructor.
    *
-   * After constructing `Initialize` MUST be called and return successfully
-   * before using most functionality of the decoder.
-   *
-   * \param num_channels Number of channels for this stream.
+   * \param channel_count Number of channels for this substream.
    * \param num_samples_per_channel Number of samples per channel.
    */
-  DecoderBase(int num_channels, uint32_t num_samples_per_channel)
-      : num_channels_(num_channels),
+  DecoderBase(SubstreamChannelCount channel_count,
+              uint32_t num_samples_per_channel)
+      : channel_count_(channel_count),
         num_samples_per_channel_(num_samples_per_channel) {
-    decoded_samples_.reserve(num_samples_per_channel_);
+    decoded_samples_.reserve(channel_count_.num_channels());
   }
 
   /*!\brief Destructor.
@@ -50,18 +49,19 @@ class DecoderBase {
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   virtual absl::Status DecodeAudioFrame(
-      const std::vector<uint8_t>& encoded_frame) = 0;
+      absl::Span<const uint8_t> encoded_frame) = 0;
 
   /*!\brief Outputs valid decoded samples as a span.
    *
    * \return Span of valid decoded samples.
    */
-  absl::Span<const std::vector<int32_t>> ValidDecodedSamples() const {
+  absl::Span<const std::vector<InternalSampleType>> ValidDecodedSamples()
+      const {
     return absl::MakeConstSpan(decoded_samples_);
   }
 
  protected:
-  const int num_channels_;
+  const SubstreamChannelCount channel_count_;
   const uint32_t num_samples_per_channel_;
 
   // Stores the output decoded frames arranged in (channel, time) axes. That
@@ -69,7 +69,7 @@ class DecoderBase {
   // vector contains one inner vector for each channel. When the decoded
   // samples is shorter than a frame, the inner vectors will be resized to fit
   // the valid portion.
-  std::vector<std::vector<int32_t>> decoded_samples_;
+  std::vector<std::vector<InternalSampleType>> decoded_samples_;
 };
 
 }  // namespace iamf_tools

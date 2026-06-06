@@ -12,7 +12,8 @@ cc_library(
     hdrs = ["channel_reorderer.h"],
     deps = [
         "//iamf/obu:mix_presentation",
-        "@com_google_absl//absl/types:span",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -21,12 +22,12 @@ cc_library(
     srcs = ["mix_presentation_conversion.cc"],
     hdrs = ["mix_presentation_conversion.h"],
     deps = [
-        "//iamf/api:iamf_tools_api_types",
+        "//iamf/include/iamf_tools:iamf_tools_api_types",
         "//iamf/obu:mix_presentation",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/strings",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
     ],
 )
 
@@ -35,12 +36,12 @@ cc_library(
     srcs = ["profile_conversion.cc"],
     hdrs = ["profile_conversion.h"],
     deps = [
-        "//iamf/api:iamf_tools_api_types",
+        "//iamf/include/iamf_tools:iamf_tools_api_types",
         "//iamf/obu:ia_sequence_header",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/strings",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
     ],
 )
 

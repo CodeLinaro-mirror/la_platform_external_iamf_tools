@@ -14,7 +14,6 @@
 #define CLI_CLI_UTIL_H_
 
 #include <cstdint>
-#include <list>
 #include <string>
 #include <vector>
 
@@ -22,38 +21,12 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
-#include "iamf/cli/audio_element_with_data.h"
-#include "iamf/obu/codec_config.h"
-#include "iamf/obu/mix_presentation.h"
-#include "iamf/obu/param_definition_variant.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/cli/descriptor_obus.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
-
-/*!\brief Determines if the layout is a stereo layout.
- *
- * \param layout Layout to check.
- * \return True if the layout is a stereo layout. False otherwise.
- */
-bool IsStereoLayout(const Layout& layout);
-
-/*!\brief Gets indices for the target Layout in the mix presentation.
- *
- * This function grabs the submix index and layout index of the desired layout
- * in the mix presentation.
- *
- * \param mix_presentation_sub_mixes List of mix presentation submixes where we
- *        search for the target_layout.
- * \param target_layout Layout to get the indices for.
- * \param output_submix_index Index of the submix to use.
- * \param output_layout_index Index of the layout to use.
- * \return `absl::OkStatus()` on success. A specific status on failure.
- */
-absl::Status GetIndicesForLayout(
-    const std::vector<MixPresentationSubMix>& mix_presentation_sub_mixes,
-    const Layout& target_layout, int& output_submix_index,
-    int& output_layout_index);
 
 /*!\brief Collects and validates the parameter definitions against the spec.
  *
@@ -68,9 +41,8 @@ absl::Status GetIndicesForLayout(
  * \return `absl::OkStatus()` on success. A specific status on failure.
  */
 absl::Status CollectAndValidateParamDefinitions(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
-    const std::list<MixPresentationObu>& mix_presentation_obus,
+    const DescriptorObus::AudioElementsById& audio_elements,
+    const DescriptorObus::MixPresentationObus& mix_presentation_obus,
     absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>&
         param_definition_variants);
 
@@ -108,8 +80,8 @@ absl::Status WritePcmFrameToBuffer(
  *        48000 if no common output sample rate is found.
  * \param common_bit_depth The output bit-depth rate of the Codec Config OBUs or
  *        16 if no common output bit depth is found.
- * \param requires_resampling False if all output sample rates and bit-depths
- *        were the same. True otherwise.
+ * \param requires_resampling False if all output sample rates were the same.
+ *        True otherwise.
  * \return `absl::OkStatus()` on success. `absl::InvalidArgumentError()` if
  *         either of the input hash sets are empty.
  */
@@ -127,7 +99,7 @@ absl::Status GetCommonSampleRateAndBitDepth(
  *         common frame size.
  */
 absl::Status GetCommonSamplesPerFrame(
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
     uint32_t& common_samples_per_frame);
 
 /*!\brief Logs the channel numbers.

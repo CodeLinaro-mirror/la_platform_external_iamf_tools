@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -32,24 +33,26 @@
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/loudness_calculator_base.h"
 #include "iamf/cli/loudness_calculator_factory_base.h"
+#include "iamf/cli/obu_processor.h"
 #include "iamf/cli/obu_sequencer_base.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/user_metadata.pb.h"
 #include "iamf/cli/renderer/audio_element_renderer_base.h"
 #include "iamf/cli/sample_processor_base.h"
+#include "iamf/cli/tests/iamf_status_adl.h"
 #include "iamf/cli/user_metadata_builder/iamf_input_layout.h"
 #include "iamf/cli/wav_reader.h"
 #include "iamf/common/leb_generator.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/utils/numeric_utils.h"
 #include "iamf/obu/audio_element.h"
-#include "iamf/obu/codec_config.h"
-#include "iamf/obu/ia_sequence_header.h"
+#include "iamf/obu/decoder_config/aac_decoder_config.h"
 #include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_base.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -61,22 +64,20 @@ namespace iamf_tools {
  *
  * \param read_bit_buffer Buffer reader that reads the IAMF bitstream. The
  *        reader's position will be moved past the first IA sequence.
- * \param sequence_header Output IA sequence header.
- * \param codec_config_obus Output codec configs.
- * \param audio_elements Output audio elements.
- * \param mix_presentations Output mix presentations.
- * \param audio_frames Output audio frames.
- * \param parameter_blocks Output parameter blocks.
- * \return `absl::OkStatus()` if the process is successful. A specific status
- *         on failure.
+ * \return A `CollectedObus` struct containing the parsed OBUs, or a specific
+ *         status on failure.
  */
-absl::Status CollectObusFromIaSequence(
-    ReadBitBuffer& read_bit_buffer, IASequenceHeaderObu& ia_sequence_header,
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements,
-    std::list<MixPresentationObu>& mix_presentations,
-    std::list<AudioFrameWithData>& audio_frames,
-    std::list<ParameterBlockWithData>& parameter_blocks);
+struct CollectedObus {
+  // Contains accessors for the parsed descriptor OBUs.
+  std::unique_ptr<ObuProcessor> absl_nonnull obu_processor;
+
+  // All temporal unit OBUs collected from the IAMF Sequence.
+  std::list<AudioFrameWithData> audio_frames;
+  std::list<ParameterBlockWithData> parameter_blocks;
+};
+
+absl::StatusOr<CollectedObus> CollectObusFromIaSequence(
+    ReadBitBuffer& read_bit_buffer);
 
 // A specification for a decode request. Currently used in the context of
 // extracting the relevant metadata from the UserMetadata proto associated
@@ -86,6 +87,7 @@ struct DecodeSpecification {
   uint32_t sub_mix_index;
   LoudspeakersSsConventionLayout::SoundSystem sound_system;
   uint32_t layout_index;
+  uint32_t sample_rate;
 };
 
 /*!\brief Adds a configurable LPCM `CodecConfigObu` to the output argument.
@@ -96,10 +98,10 @@ struct DecodeSpecification {
  * \param sample_rate `sample_rate` of the OBU to create.
  * \param codec_config_obus Map to add the OBU to keyed by `codec_config_id`.
  */
-void AddLpcmCodecConfig(
-    DecodedUleb128 codec_config_id, uint32_t num_samples_per_frame,
-    uint8_t sample_size, uint32_t sample_rate,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
+void AddLpcmCodecConfig(DecodedUleb128 codec_config_id,
+                        uint32_t num_samples_per_frame, uint8_t sample_size,
+                        uint32_t sample_rate,
+                        DescriptorObus::CodecConfigsById& codec_config_obus);
 
 /*!\brief Adds a configurable LPCM `CodecConfigObu` to the output argument.
  *
@@ -109,7 +111,7 @@ void AddLpcmCodecConfig(
  */
 void AddLpcmCodecConfigWithIdAndSampleRate(
     uint32_t codec_config_id, uint32_t sample_rate,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
+    DescriptorObus::CodecConfigsById& codec_config_obus);
 
 /*!\brief Adds a configurable Opus `CodecConfigObu` to the output argument.
  *
@@ -118,10 +120,9 @@ void AddLpcmCodecConfigWithIdAndSampleRate(
  * \param sample_rate `sample_rate` of the OBU to create.
  * \param codec_config_obus Map to add the OBU to keyed by `codec_config_id`.
  */
-void AddOpusCodecConfig(
-    uint32_t codec_config_id, uint32_t num_samples_per_frame,
-    uint32_t sample_rate,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
+void AddOpusCodecConfig(uint32_t codec_config_id,
+                        uint32_t num_samples_per_frame, uint32_t sample_rate,
+                        DescriptorObus::CodecConfigsById& codec_config_obus);
 
 /*!\brief Adds a configurable Opus `CodecConfigObu` to the output argument.
  *
@@ -130,20 +131,20 @@ void AddOpusCodecConfig(
  */
 void AddOpusCodecConfigWithId(
     uint32_t codec_config_id,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
+    DescriptorObus::CodecConfigsById& codec_config_obus);
 
 /*!\brief Adds a configurable Flac `CodecConfigObu` to the output argument.
  *
  * \param codec_config_id `codec_config_id` of the OBU to create.
  * \param num_samples_per_frame Number of samples per frame.
- * \param sample_rate `sample_rate` of the OBU to create.
  * \param sample_size Sample size in bits.
+ * \param sample_rate Sample rate in Hz of the OBU to create.
  * \param codec_config_obus Map to add the OBU to keyed by `codec_config_id`.
  */
-void AddFlacCodecConfig(
-    uint32_t codec_config_id, uint32_t num_samples_per_frame,
-    uint32_t sample_rate, uint8_t sample_size,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
+void AddFlacCodecConfig(uint32_t codec_config_id,
+                        uint32_t num_samples_per_frame, uint8_t sample_size,
+                        uint32_t sample_rate,
+                        DescriptorObus::CodecConfigsById& codec_config_obus);
 
 /*!\brief Adds a configurable Flac `CodecConfigObu` to the output argument.
  *
@@ -152,26 +153,19 @@ void AddFlacCodecConfig(
  */
 void AddFlacCodecConfigWithId(
     uint32_t codec_config_id,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
+    DescriptorObus::CodecConfigsById& codec_config_obus);
 
 /*!\brief Adds a configurable AAC `CodecConfigObu` to the output argument.
  *
  * \param codec_config_id `codec_config_id` of the OBU to create.
  * \param num_samples_per_frame Number of samples per frame.
+ * \param sample_rate `sample_rate` of the OBU to create.
  * \param codec_config_obus Map to add the OBU to keyed by `codec_config_id`.
  */
 void AddAacCodecConfig(
     uint32_t codec_config_id, uint32_t num_samples_per_frame,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
-
-/*!\brief Adds a configurable AAC `CodecConfigObu` to the output argument.
- *
- * \param codec_config_id `codec_config_id` of the OBU to create.
- * \param codec_config_obus Map to add the OBU to keyed by `codec_config_id`.
- */
-void AddAacCodecConfigWithId(
-    uint32_t codec_config_id,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus);
+    AudioSpecificConfig::SampleFrequencyIndex sample_frequency_index,
+    DescriptorObus::CodecConfigsById& codec_config_obus);
 
 /*!\brief Adds a configurable ambisonics `AudioElementObu` to the output.
  *
@@ -184,8 +178,8 @@ void AddAacCodecConfigWithId(
 void AddAmbisonicsMonoAudioElementWithSubstreamIds(
     DecodedUleb128 audio_element_id, uint32_t codec_config_id,
     absl::Span<const DecodedUleb128> substream_ids,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements);
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
+    DescriptorObus::AudioElementsById& audio_elements);
 
 /*!\brief Adds a configurable scalable `AudioElementObu` to the output argument.
  *
@@ -199,8 +193,8 @@ void AddAmbisonicsMonoAudioElementWithSubstreamIds(
 void AddScalableAudioElementWithSubstreamIds(
     IamfInputLayout input_layout, DecodedUleb128 audio_element_id,
     uint32_t codec_config_id, absl::Span<const DecodedUleb128> substream_ids,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements);
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
+    DescriptorObus::AudioElementsById& audio_elements);
 
 /*!\brief Adds a configurable `MixPresentationObu` to the output argument.
  *
@@ -216,7 +210,7 @@ void AddMixPresentationObuWithAudioElementIds(
     DecodedUleb128 mix_presentation_id,
     const std::vector<DecodedUleb128>& audio_element_id,
     DecodedUleb128 common_parameter_id, DecodedUleb128 common_parameter_rate,
-    std::list<MixPresentationObu>& output_mix_presentations);
+    DescriptorObus::MixPresentationObus& output_mix_presentations);
 
 /*!\brief Adds a configurable `MixPresentationObu` to the output argument.
  *
@@ -235,7 +229,7 @@ void AddMixPresentationObuWithConfigurableLayouts(
     DecodedUleb128 common_parameter_id, DecodedUleb128 common_parameter_rate,
     const std::vector<LoudspeakersSsConventionLayout::SoundSystem>&
         sound_system_layouts,
-    std::list<MixPresentationObu>& output_mix_presentations);
+    DescriptorObus::MixPresentationObus& output_mix_presentations);
 
 /*!\brief Adds a configurable mix gain param definition to the output argument.
  *
@@ -279,6 +273,30 @@ void AddReconGainParamDefinition(DecodedUleb128 parameter_id,
                                  DecodedUleb128 duration,
                                  AudioElementObu& audio_element_obu);
 
+/*!\brief Gets arguments for creating renderers for ambisonics mono input.
+ *
+ * \param order Ambisonics order.
+ * \param ambisonics_config Output ambisonics config.
+ * \param audio_substream_ids Output audio susbtream IDs.
+ * \param substream_id_to_labels Output mapping of substream IDs to labels.
+ */
+void GetFullOrderAmbisonicsMonoArguments(
+    int order, AmbisonicsConfig& ambisonics_config,
+    std::vector<DecodedUleb128>& audio_substream_ids,
+    SubstreamIdLabelsMap& substream_id_to_labels);
+
+/*!\brief Gets arguments for creating renderers for ambisonics projection input.
+ *
+ * \param order Ambisonics order.
+ * \param ambisonics_config Output ambisonics config.
+ * \param audio_substream_ids Output audio susbtream IDs.
+ * \param substream_id_to_labels Output mapping of substream IDs to labels.
+ */
+void GetFullOrderAmbisonicsProjectionArguments(
+    int order, AmbisonicsConfig& ambisonics_config,
+    std::vector<DecodedUleb128>& audio_substream_ids,
+    SubstreamIdLabelsMap& substream_id_to_labels);
+
 /*!\brief Calls `CreateWavReader` and unwraps the `StatusOr`.
  *
  * \param filename Filename to forward to `CreateWavReader`.
@@ -293,11 +311,12 @@ WavReader CreateWavReaderExpectOk(const std::string& filename,
  *
  * \param labeled_frame Labeled frame to render.
  * \param renderer Renderer to use.
- * \param output_samples Vector to flush to.
+ * \param output_samples Vector to flush samples to, arranged in (channel, time)
+ *        axes.
  */
-void RenderAndFlushExpectOk(const LabeledFrame& labeled_frame,
-                            AudioElementRendererBase* renderer,
-                            std::vector<InternalSampleType>& output_samples);
+void RenderAndFlushExpectOk(
+    const LabeledFrame& labeled_frame, AudioElementRendererBase* renderer,
+    std::vector<std::vector<InternalSampleType>>& output_samples);
 
 /*!\brief Gets and cleans up unique file name based on the specified suffix.
  *
@@ -377,7 +396,7 @@ constexpr void Int32ToInternalSampleType(
                  Int32ToNormalizedFloatingPoint<InternalSampleType>);
 }
 
-/*!\brief Converts a span of `int32_t` to a span of `InternalSampleType`.
+/*!\brief Converts a span of `int32_t` to a vector of `InternalSampleType`.
  *
  * Useful because some test data is more readable as `int32_t`s, than in the
  * canonical `InternalSampleType` format.
@@ -387,6 +406,17 @@ constexpr void Int32ToInternalSampleType(
  */
 std::vector<InternalSampleType> Int32ToInternalSampleType(
     absl::Span<const int32_t> samples);
+
+/*!\brief Converts 2D vector of `int32_t` to one of `InternalSampleType`.
+ *
+ * Useful because some test data is more readable as `int32_t`s, than in the
+ * canonical `InternalSampleType` format.
+ *
+ * \param samples Vector of vectors of `int32_t`s to convert.
+ * \return Output vector of vectors of `InternalSampleType`s.
+ */
+std::vector<std::vector<InternalSampleType>> Int32ToInternalSampleType2D(
+    const std::vector<std::vector<int32_t>>& samples);
 
 /*!\brief Returns samples representing a sine wave.
  *
@@ -443,7 +473,7 @@ inline absl::Span<const absl::Span<const ValueType>> MakeSpanOfConstSpans(
  */
 enum class ZeroCrossingState { kUnknown, kPositive, kNegative };
 void AccumulateZeroCrossings(
-    absl::Span<const absl::Span<const int32_t>> channel_time_samples,
+    absl::Span<const absl::Span<const InternalSampleType>> channel_time_samples,
     std::vector<ZeroCrossingState>& zero_crossing_states,
     std::vector<int>& zero_crossing_counts);
 
@@ -456,7 +486,7 @@ void AccumulateZeroCrossings(
 absl::Status ReadFileToBytes(const std::filesystem::path& file_path,
                              std::vector<uint8_t>& buffer);
 
-/*!\brief Matches an `InternalSampleType` to an `int32_t`..
+/*!\brief Matches an `InternalSampleType` to an `int32_t`.
  *
  * Used with a tuple of `InternalSampleType` and `int32_t`.
  *
@@ -473,6 +503,25 @@ MATCHER(InternalSampleMatchesIntegralSample, "") {
                                         equivalent_integral_sample)
              .ok() &&
          equivalent_integral_sample == testing::get<1>(arg);
+}
+
+/*!\brief Matches two 2D `InternalSampleType` arrays.
+ *
+ * Used with a tuple of `InternalSampleType` and `int32_t`.
+ *
+ * For example:
+ *    std::vector<std::vector<InternalSampleType>> samples;
+ *    std::vector<std::vector<InternalSampleType>> expected_samples;
+ *    EXPECT_THAT(samples, InternalSamples2DMatch(expected_samples));
+ */
+MATCHER_P(InternalSamples2DMatch, expected, "") {
+  testing::ExplainMatchResult(testing::Eq(expected.size()), arg.size(),
+                              result_listener);
+  for (int c = 0; c < arg.size(); c++) {
+    return testing::ExplainMatchResult(
+        testing::Pointwise(testing::DoubleEq(), expected[c]), arg[c],
+        result_listener);
+  }
 }
 
 /*!\brief Matches a tag that is the build information of the IAMF encoder.
@@ -504,10 +553,10 @@ class MockSampleProcessor : public SampleProcessorBase {
       : SampleProcessorBase(max_input_samples_per_frame, num_channels,
                             max_output_samples_per_frame) {}
 
-  MOCK_METHOD(
-      absl::Status, PushFrameDerived,
-      (absl::Span<const absl::Span<const int32_t>> channel_time_samples),
-      (override));
+  MOCK_METHOD(absl::Status, PushFrameDerived,
+              (absl::Span<const absl::Span<const InternalSampleType>>
+                   channel_time_samples),
+              (override));
 
   MOCK_METHOD(absl::Status, FlushDerived, (), (override));
 };
@@ -528,8 +577,9 @@ class EverySecondTickResampler : public SampleProcessorBase {
    * \param channel_time_samples Samples to push arranged in (channel, time).
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
-  absl::Status PushFrameDerived(absl::Span<const absl::Span<const int32_t>>
-                                    channel_time_samples) override;
+  absl::Status PushFrameDerived(
+      absl::Span<const absl::Span<const InternalSampleType>>
+          channel_time_samples) override;
 
   /*!\brief Signals to close the resampler and flush any remaining samples.
    *
@@ -572,8 +622,9 @@ class OneFrameDelayer : public SampleProcessorBase {
    * \param channel_time_samples Samples to push arranged in (channel, time).
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
-  absl::Status PushFrameDerived(absl::Span<const absl::Span<const int32_t>>
-                                    channel_time_samples) override;
+  absl::Status PushFrameDerived(
+      absl::Span<const absl::Span<const InternalSampleType>>
+          channel_time_samples) override;
 
   /*!\brief Signals to close the resampler and flush any remaining samples.
    *
@@ -582,7 +633,7 @@ class OneFrameDelayer : public SampleProcessorBase {
   absl::Status FlushDerived() override;
 
   // Buffer to track the delayed samples.
-  std::vector<std::vector<int32_t>> delayed_samples_;
+  std::vector<std::vector<InternalSampleType>> delayed_samples_;
   size_t num_delayed_ticks_ = 0;
 };
 
@@ -593,8 +644,7 @@ class MockLoudnessCalculatorFactory : public LoudnessCalculatorFactoryBase {
 
   MOCK_METHOD(std::unique_ptr<LoudnessCalculatorBase>, CreateLoudnessCalculator,
               (const MixPresentationLayout& layout,
-               uint32_t num_samples_per_frame, int32_t rendered_sample_rate,
-               int32_t rendered_bit_depth),
+               uint32_t num_samples_per_frame, int32_t rendered_sample_rate),
               (const, override));
 };
 
@@ -603,10 +653,10 @@ class MockLoudnessCalculator : public LoudnessCalculatorBase {
  public:
   MockLoudnessCalculator() : LoudnessCalculatorBase() {}
 
-  MOCK_METHOD(
-      absl::Status, AccumulateLoudnessForSamples,
-      (absl::Span<const absl::Span<const int32_t>> channel_time_samples),
-      (override));
+  MOCK_METHOD(absl::Status, AccumulateLoudnessForSamples,
+              (absl::Span<const absl::Span<const InternalSampleType>>
+                   channel_time_samples),
+              (override));
 
   MOCK_METHOD(absl::StatusOr<LoudnessInfo>, QueryLoudness, (),
               (const, override));
@@ -647,7 +697,7 @@ class MockObuSequencer : public ObuSequencerBase {
               (override));
 
   MOCK_METHOD(absl::Status, PushSerializedTemporalUnit,
-              (InternalTimestamp timestamp, int num_samples,
+              (InternalTimestamp timestamp, int num_samples, bool is_key_frame,
                absl::Span<const uint8_t> temporal_unit),
               (override));
 

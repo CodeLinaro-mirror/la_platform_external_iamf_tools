@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-#include "absl/log/log.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/synchronization/mutex.h"
@@ -47,22 +47,21 @@ absl::Status LpcmEncoder::InitializeEncoder() {
     return absl::InvalidArgumentError("Unrecognized sample_format_flags");
   }
 
-  LOG_FIRST_N(INFO, 1) << "  Configured LPCM encoder for "
-                       << num_samples_per_frame_ << " samples of "
-                       << num_channels_ << " channels as "
-                       << absl::StrCat(decoder_config_.sample_size_)
-                       << "-bit LPCM in "
-                       << (decoder_config_.sample_format_flags_bitmask_ &
-                                   LpcmDecoderConfig::kLpcmLittleEndian
-                               ? "little"
-                               : "big")
-                       << " endian";
+  ABSL_VLOG(1) << "  Configured LPCM encoder for " << num_samples_per_frame_
+               << " samples of " << channel_count_.num_channels()
+               << " channels as " << absl::StrCat(decoder_config_.sample_size_)
+               << "-bit LPCM in "
+               << (decoder_config_.sample_format_flags_bitmask_ &
+                           LpcmDecoderConfig::kLpcmLittleEndian
+                       ? "little"
+                       : "big")
+               << " endian";
 
   return absl::OkStatus();
 }
 
 absl::Status LpcmEncoder::EncodeAudioFrame(
-    int /*input_bit_depth*/, const std::vector<std::vector<int32_t>>& samples,
+    const std::vector<std::vector<int32_t>>& samples,
     std::unique_ptr<AudioFrameWithData> partial_audio_frame_with_data) {
   RETURN_IF_NOT_OK(ValidateNotFinalized());
   RETURN_IF_NOT_OK(ValidateInputSamples(samples));
@@ -75,7 +74,7 @@ absl::Status LpcmEncoder::EncodeAudioFrame(
   RETURN_IF_NOT_OK(WritePcmFrameToBuffer(samples, decoder_config_.sample_size_,
                                          big_endian, audio_frame));
 
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   finalized_audio_frames_.emplace_back(
       std::move(*partial_audio_frame_with_data));
 

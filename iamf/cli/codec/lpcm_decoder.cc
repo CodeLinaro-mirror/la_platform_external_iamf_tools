@@ -15,7 +15,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <variant>
 #include <vector>
 
 #include "absl/memory/memory.h"
@@ -26,25 +25,22 @@
 #include "iamf/cli/codec/decoder_base.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/common/utils/numeric_utils.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/decoder_config/lpcm_decoder_config.h"
+#include "iamf/obu/substream_channel_count.h"
+#include "iamf/obu/types.h"
 
 namespace iamf_tools {
 
-absl::StatusOr<std::unique_ptr<DecoderBase>> LpcmDecoder::Create(
-    const CodecConfigObu& codec_config_obu, int num_channels) {
-  const LpcmDecoderConfig* decoder_config = std::get_if<LpcmDecoderConfig>(
-      &codec_config_obu.GetCodecConfig().decoder_config);
-  if (decoder_config == nullptr) {
-    return absl::InvalidArgumentError(
-        "CodecConfigObu does not contain an `LpcmDecoderConfig`.");
-  }
+// At this low-level, the roll distance is not important.
+constexpr int16_t kCorrectAudioRollDistance = 0;
 
-  RETURN_IF_NOT_OK(decoder_config->Validate(
-      codec_config_obu.GetCodecConfig().audio_roll_distance));
+absl::StatusOr<std::unique_ptr<DecoderBase>> LpcmDecoder::Create(
+    const LpcmDecoderConfig& decoder_config,
+    SubstreamChannelCount channel_count, uint32_t num_samples_per_frame) {
+  RETURN_IF_NOT_OK(decoder_config.Validate(kCorrectAudioRollDistance));
 
   uint8_t bit_depth;
-  auto status = decoder_config->GetBitDepthToMeasureLoudness(bit_depth);
+  auto status = decoder_config.GetBitDepthToMeasureLoudness(bit_depth);
   if (!status.ok()) {
     return status;
   }
@@ -52,31 +48,32 @@ absl::StatusOr<std::unique_ptr<DecoderBase>> LpcmDecoder::Create(
   // the bit depth, but we defensively check that it's a multiple of 8 here.
   if (bit_depth % 8 != 0) {
     return absl::InvalidArgumentError(
-        absl::StrCat("LpcmDecoder::DecodeAudioFrame() failed: bit_depth (",
-                     bit_depth, ") is not a multiple of 8."));
+        absl::StrCat("LpcmDecoder::Create() failed: bit_depth (", bit_depth,
+                     ") is not a multiple of 8."));
   }
   const size_t bytes_per_sample = bit_depth / 8;
 
-  return absl::WrapUnique(
-      new LpcmDecoder(num_channels, codec_config_obu.GetNumSamplesPerFrame(),
-                      decoder_config->IsLittleEndian(), bytes_per_sample));
+  return absl::WrapUnique(new LpcmDecoder(channel_count, num_samples_per_frame,
+                                          decoder_config.IsLittleEndian(),
+                                          bytes_per_sample));
 }
 
 absl::Status LpcmDecoder::DecodeAudioFrame(
-    const std::vector<uint8_t>& encoded_frame) {
+    absl::Span<const uint8_t> encoded_frame) {
   // Make sure we have a valid number of bytes.  There needs to be an equal
   // number of samples for each channel.
+  const size_t num_channels = channel_count_.num_channels();
   if (encoded_frame.size() % bytes_per_sample_ != 0 ||
-      (encoded_frame.size() / bytes_per_sample_) % num_channels_ != 0) {
+      (encoded_frame.size() / bytes_per_sample_) % num_channels != 0) {
     return absl::InvalidArgumentError(absl::StrCat(
         "LpcmDecoder::DecodeAudioFrame() failed: encoded_frame has ",
         encoded_frame.size(),
         " bytes, which is not a multiple of the bytes per sample (",
-        bytes_per_sample_, ") * number of channels (", num_channels_, ")."));
+        bytes_per_sample_, ") * number of channels (", num_channels, ")."));
   }
   // Each channel has one sample per tick.
   const size_t num_ticks =
-      encoded_frame.size() / bytes_per_sample_ / num_channels_;
+      encoded_frame.size() / bytes_per_sample_ / num_channels;
   if (num_ticks > num_samples_per_channel_) {
     return absl::InvalidArgumentError(
         absl::StrCat("Detected num_ticks= ", num_ticks,
@@ -84,14 +81,14 @@ absl::Status LpcmDecoder::DecodeAudioFrame(
                      "num_samples_per_channel_= ",
                      num_samples_per_channel_, "."));
   }
-  decoded_samples_.resize(num_channels_);
+  decoded_samples_.resize(num_channels);
   int32_t sample_result;
-  for (size_t c = 0; c < num_channels_; ++c) {
+  for (size_t c = 0; c < num_channels; ++c) {
     // One sample for each time tick in this channel.
     auto& decoded_samples_for_channel = decoded_samples_[c];
     decoded_samples_for_channel.resize(num_ticks);
     for (size_t t = 0; t < num_ticks; ++t) {
-      const size_t offset = (t * num_channels_ + c) * bytes_per_sample_;
+      const size_t offset = (t * num_channels + c) * bytes_per_sample_;
       absl::Span<const uint8_t> input_bytes(encoded_frame.data() + offset,
                                             bytes_per_sample_);
       if (little_endian_) {
@@ -99,7 +96,8 @@ absl::Status LpcmDecoder::DecodeAudioFrame(
       } else {
         RETURN_IF_NOT_OK(BigEndianBytesToInt32(input_bytes, sample_result));
       }
-      decoded_samples_for_channel[t] = sample_result;
+      decoded_samples_for_channel[t] =
+          Int32ToNormalizedFloatingPoint<InternalSampleType>(sample_result);
     }
   }
   return absl::OkStatus();

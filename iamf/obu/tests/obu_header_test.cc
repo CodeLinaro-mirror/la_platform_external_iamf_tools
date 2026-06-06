@@ -11,6 +11,7 @@
  */
 #include "iamf/obu/obu_header.h"
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -38,7 +39,7 @@ using ::testing::Not;
 constexpr uint32_t kMaxUlebDecoded = UINT32_MAX;
 
 // The spec serializes several fields into the first byte of the OBU header.
-// `obu type` (5 bits), `obu_redundant_copy` (1 bit), `obu_trimming_status_flag`
+// `obu type` (5 bits), `obu_redundant_copy` (1 bit), `type_specific_flag`
 // (1 bit), `obu_extension_flag` (1 bit).
 constexpr uint8_t kUnimportantFirstByte = 0x00;
 constexpr uint8_t kAudioFrameId0WithTrim = 0b00110010;
@@ -76,7 +77,11 @@ class ObuHeaderTest : public testing::Test {
 
 const int kObuTypeBitShift = 3;
 const int kObuRedundantCopyBitMask = 4;
+// This flag has multiple aliases depending on the OBU type.
 const int kObuTrimFlagBitMask = 2;
+const int kIsNotKeyFrameBitMask = kObuTrimFlagBitMask;
+const int kOptionalFieldsFlagBitMask = kObuTrimFlagBitMask;
+
 const int kObuExtensionFlagBitMask = 1;
 
 TEST_F(ObuHeaderTest, DefaultTemporalDelimiter) {
@@ -124,6 +129,30 @@ TEST_F(ObuHeaderTest, RedundantCopy) {
       // `obu_type`, `obu_redundant_copy`,
       // `obu_trimming_status_flag, `obu_extension_flag`.
       kObuIaSequenceHeader << kObuTypeBitShift | kObuRedundantCopyBitMask,
+      // `obu_size`.
+      0};
+  TestGenerateAndWrite();
+}
+
+TEST_F(ObuHeaderTest, WritesOptionalFieldsFlagMixPresentation) {
+  obu_header_.obu_type = kObuIaMixPresentation;
+  obu_header_.type_specific_flag = true;
+  expected_data_ = {
+      // `obu_type`, `obu_redundant_copy`,
+      // `optional_fields_flag, `obu_extension_flag`.
+      kObuIaMixPresentation << kObuTypeBitShift | kOptionalFieldsFlagBitMask,
+      // `obu_size`.
+      0};
+  TestGenerateAndWrite();
+}
+
+TEST_F(ObuHeaderTest, WritesNonKeyFrameTemporalDelimiter) {
+  obu_header_.obu_type = kObuIaTemporalDelimiter;
+  obu_header_.type_specific_flag = true;
+  expected_data_ = {
+      // `obu_type`, `obu_redundant_copy`,
+      // `is_not_key_frame, `obu_extension_flag`.
+      kObuIaTemporalDelimiter << kObuTypeBitShift | kIsNotKeyFrameBitMask,
       // `obu_size`.
       0};
   TestGenerateAndWrite();
@@ -220,7 +249,7 @@ TEST_F(ObuHeaderTest, InvalidOverTwoMegaByteObuWithFixedSizeLeb8IamfV1_1_0) {
 
 TEST_F(ObuHeaderTest, MaxObuSizeWithMinimalTrim) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 0;
   obu_header_.num_samples_to_trim_at_start = 0;
   payload_serialized_size_ = kMaxObuSizeIamfV1_1_0WithMinimalLeb - 2;
@@ -241,7 +270,7 @@ TEST_F(ObuHeaderTest, MaxObuSizeWithMinimalTrim) {
 TEST_F(ObuHeaderTest,
        MaxObuSizeWithTrimUsingGenerationModeFixedSizeWithEightBytes) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   leb_generator_ =
       LebGenerator::Create(LebGenerator::GenerationMode::kFixedSize, 8);
   obu_header_.num_samples_to_trim_at_end = 0;
@@ -271,7 +300,7 @@ TEST_F(ObuHeaderTest, InvalidArgumentOver32Bits) {
 
 TEST_F(ObuHeaderTest, PayloadSizeOverflow) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   payload_serialized_size_ = std::numeric_limits<uint32_t>::max() - 1;
 
   // `obu_size` includes the 2 bytes of trim flags and the payload. The sum
@@ -283,18 +312,16 @@ TEST_F(ObuHeaderTest, PayloadSizeOverflow) {
 }
 
 TEST_F(ObuHeaderTest,
-       ValidateAndWriteFailsWhenTrimmingIsSetForIaSequenceHeader) {
-  ObuHeader header(
-      {.obu_type = kObuIaSequenceHeader, .obu_trimming_status_flag = true});
-  WriteBitBuffer unused_wb(0);
+       ValidateAndWriteFailsWhenTypeSpecificFlagIsSetForIaSequenceHeader) {
+  obu_header_.obu_type = kObuIaSequenceHeader;
+  obu_header_.type_specific_flag = true;
 
-  EXPECT_FALSE(
-      header.ValidateAndWrite(payload_serialized_size_, unused_wb).ok());
+  TestGenerateAndWrite(absl::StatusCode::kInvalidArgument);
 }
 
 TEST_F(ObuHeaderTest, TrimmingStatusFlagZeroTrim) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 0;
   obu_header_.num_samples_to_trim_at_start = 0;
   expected_data_ = {
@@ -312,7 +339,7 @@ TEST_F(ObuHeaderTest, TrimmingStatusFlagZeroTrim) {
 
 TEST_F(ObuHeaderTest, TrimmingStatusFlagNonZeroTrimAtEnd) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 1;
   obu_header_.num_samples_to_trim_at_start = 0;
   expected_data_ = {
@@ -330,7 +357,7 @@ TEST_F(ObuHeaderTest, TrimmingStatusFlagNonZeroTrimAtEnd) {
 
 TEST_F(ObuHeaderTest, TrimmingStatusFlagNonZeroTrimAtStart) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 0;
   obu_header_.num_samples_to_trim_at_start = 2;
   expected_data_ = {
@@ -348,7 +375,7 @@ TEST_F(ObuHeaderTest, TrimmingStatusFlagNonZeroTrimAtStart) {
 
 TEST_F(ObuHeaderTest, TrimmingStatusFlagNonZeroBothTrims) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 1;
   obu_header_.num_samples_to_trim_at_start = 2;
   expected_data_ = {
@@ -366,15 +393,13 @@ TEST_F(ObuHeaderTest, TrimmingStatusFlagNonZeroBothTrims) {
 
 TEST_F(ObuHeaderTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
-  obu_header_.obu_extension_flag = true;
+  obu_header_.type_specific_flag = true;
   leb_generator_ =
       LebGenerator::Create(LebGenerator::GenerationMode::kFixedSize, 8);
 
   obu_header_.num_samples_to_trim_at_end = 1;
   obu_header_.num_samples_to_trim_at_start = 0;
 
-  obu_header_.extension_header_size = 2;
   obu_header_.extension_header_bytes = {100, 101};
 
   expected_data_ = {// `obu_type`, `obu_redundant_copy`,
@@ -396,7 +421,7 @@ TEST_F(ObuHeaderTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
 
 TEST_F(ObuHeaderTest, UpperEdgeOneByteLeb128ObuSizeIncludesPayloadSizeAndTrim) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 1;
   obu_header_.num_samples_to_trim_at_start = 0;
   payload_serialized_size_ = 125;
@@ -415,7 +440,7 @@ TEST_F(ObuHeaderTest, UpperEdgeOneByteLeb128ObuSizeIncludesPayloadSizeAndTrim) {
 
 TEST_F(ObuHeaderTest, LowerEdgeOneByteLeb128ObuSizeIncludesPayloadSizeAndTrim) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 1;
   obu_header_.num_samples_to_trim_at_start = 0;
   payload_serialized_size_ = 126;
@@ -434,7 +459,7 @@ TEST_F(ObuHeaderTest, LowerEdgeOneByteLeb128ObuSizeIncludesPayloadSizeAndTrim) {
 
 TEST_F(ObuHeaderTest, SerializedSizeTooBig) {
   obu_header_.obu_type = kObuIaAudioFrameId0;
-  obu_header_.obu_trimming_status_flag = true;
+  obu_header_.type_specific_flag = true;
   leb_generator_ =
       LebGenerator::Create(LebGenerator::GenerationMode::kFixedSize, 8);
 
@@ -446,8 +471,7 @@ TEST_F(ObuHeaderTest, SerializedSizeTooBig) {
 }
 
 TEST_F(ObuHeaderTest, ExtensionHeaderSizeZero) {
-  obu_header_.extension_header_size = 0;
-  obu_header_.obu_extension_flag = true;
+  obu_header_.extension_header_bytes = std::vector<uint8_t>{};
   expected_data_ = {
       kObuIaTemporalDelimiter << kObuTypeBitShift | kObuExtensionFlagBitMask, 1,
       0};
@@ -455,8 +479,6 @@ TEST_F(ObuHeaderTest, ExtensionHeaderSizeZero) {
 }
 
 TEST_F(ObuHeaderTest, ExtensionHeaderSizeNonzero) {
-  obu_header_.obu_extension_flag = true;
-  obu_header_.extension_header_size = 3;
   obu_header_.extension_header_bytes = {100, 101, 102};
   expected_data_ = {
       kObuIaTemporalDelimiter << kObuTypeBitShift | kObuExtensionFlagBitMask,
@@ -469,18 +491,8 @@ TEST_F(ObuHeaderTest, ExtensionHeaderSizeNonzero) {
   TestGenerateAndWrite();
 }
 
-TEST_F(ObuHeaderTest, InconsistentExtensionHeader) {
-  obu_header_.obu_extension_flag = false;
-  obu_header_.extension_header_size = 1;
-  obu_header_.extension_header_bytes = {100};
-
-  TestGenerateAndWrite(absl::StatusCode::kInvalidArgument);
-}
-
 TEST_F(ObuHeaderTest, ExtensionHeaderIaSequenceHeader) {
   obu_header_.obu_type = kObuIaSequenceHeader;
-  obu_header_.obu_extension_flag = true;
-  obu_header_.extension_header_size = 3;
   obu_header_.extension_header_bytes = {100, 101, 102};
   payload_serialized_size_ = 6;
   expected_data_ = {
@@ -496,11 +508,9 @@ TEST_F(ObuHeaderTest, ExtensionHeaderIaSequenceHeader) {
 
 TEST_F(ObuHeaderTest, ObuSizeIncludesAllConditionalFields) {
   obu_header_.obu_type = kObuIaAudioFrameId1;
-  obu_header_.obu_trimming_status_flag = true;
-  obu_header_.obu_extension_flag = true;
+  obu_header_.type_specific_flag = true;
   obu_header_.num_samples_to_trim_at_end = 128;
   obu_header_.num_samples_to_trim_at_start = 128;
-  obu_header_.extension_header_size = 3;
   obu_header_.extension_header_bytes = {100, 101, 102};
   payload_serialized_size_ = 1016;
 
@@ -548,17 +558,38 @@ TEST_F(ObuHeaderTest, ReadAndValidateIncludeAllConditionalFields) {
   EXPECT_EQ(payload_serialized_size_, 1016);
 
   EXPECT_EQ(obu_header_.obu_redundant_copy, false);
-  EXPECT_EQ(obu_header_.obu_trimming_status_flag, true);
-  EXPECT_EQ(obu_header_.obu_extension_flag, true);
+  EXPECT_EQ(obu_header_.GetObuTrimmingStatusFlag(), true);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), true);
 
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 128);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 128);
-  EXPECT_EQ(obu_header_.extension_header_size, 3);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 3);
   std::vector<uint8_t> expected_extension_header_bytes = {100, 101, 102};
-  for (int i = 0; i < obu_header_.extension_header_bytes.size(); ++i) {
-    EXPECT_EQ(obu_header_.extension_header_bytes[i],
-              expected_extension_header_bytes[i]);
-  }
+  EXPECT_EQ(obu_header_.extension_header_bytes,
+            expected_extension_header_bytes);
+}
+
+TEST_F(ObuHeaderTest, ReadAndValidateLargeExtensionHeader) {
+  // Construct an OBU with a large extension header size (e.g. 300) to ensure
+  // that it is not truncated to uint8_t when calculating the payload size.
+  std::vector<uint8_t> source_data = {
+      // `obu type` = kObuIaTemporalDelimiter, `obu_extension_flag` = 1.
+      kObuIaTemporalDelimiter << kObuTypeBitShift | kObuExtensionFlagBitMask,
+      // `obu_size` = 302 (ULEB128: 0xae, 0x02).
+      0xae, 0x02,
+      // `extension_header_size` = 300 (ULEB128: 0xac, 0x02).
+      0xac, 0x02};
+  // Add 300 bytes of extension data.
+  source_data.insert(source_data.end(), 300, 0);
+
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      absl::MakeConstSpan(source_data));
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      IsOk());
+
+  EXPECT_EQ(payload_serialized_size_, 0);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 300);
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateImplicitAudioFrameId17) {
@@ -581,13 +612,13 @@ TEST_F(ObuHeaderTest, ReadAndValidateImplicitAudioFrameId17) {
   EXPECT_EQ(payload_serialized_size_, 1024);
 
   EXPECT_EQ(obu_header_.obu_redundant_copy, false);
-  EXPECT_EQ(obu_header_.obu_trimming_status_flag, false);
-  EXPECT_EQ(obu_header_.obu_extension_flag, false);
+  EXPECT_EQ(obu_header_.GetObuTrimmingStatusFlag(), false);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), false);
 
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateIaSequenceHeaderNoConditionalFields) {
@@ -610,13 +641,13 @@ TEST_F(ObuHeaderTest, ReadAndValidateIaSequenceHeaderNoConditionalFields) {
   EXPECT_EQ(payload_serialized_size_, 1024);
 
   EXPECT_EQ(obu_header_.obu_redundant_copy, false);
-  EXPECT_EQ(obu_header_.obu_trimming_status_flag, false);
-  EXPECT_EQ(obu_header_.obu_extension_flag, false);
+  EXPECT_EQ(obu_header_.type_specific_flag, false);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), false);
 
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateIaSequenceHeaderRedundantCopy) {
@@ -639,13 +670,13 @@ TEST_F(ObuHeaderTest, ReadAndValidateIaSequenceHeaderRedundantCopy) {
   EXPECT_EQ(payload_serialized_size_, 1024);
 
   EXPECT_EQ(obu_header_.obu_redundant_copy, true);
-  EXPECT_EQ(obu_header_.obu_trimming_status_flag, false);
-  EXPECT_EQ(obu_header_.obu_extension_flag, false);
+  EXPECT_EQ(obu_header_.type_specific_flag, false);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), false);
 
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateUpperEdgeObuSizeOneByteLeb128) {
@@ -668,13 +699,13 @@ TEST_F(ObuHeaderTest, ReadAndValidateUpperEdgeObuSizeOneByteLeb128) {
   EXPECT_EQ(payload_serialized_size_, 127);
 
   EXPECT_EQ(obu_header_.obu_redundant_copy, false);
-  EXPECT_EQ(obu_header_.obu_trimming_status_flag, false);
-  EXPECT_EQ(obu_header_.obu_extension_flag, false);
+  EXPECT_EQ(obu_header_.type_specific_flag, false);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), false);
 
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateLowerEdgeObuSizeTwoByteLeb128) {
@@ -697,13 +728,13 @@ TEST_F(ObuHeaderTest, ReadAndValidateLowerEdgeObuSizeTwoByteLeb128) {
   EXPECT_EQ(payload_serialized_size_, 128);
 
   EXPECT_EQ(obu_header_.obu_redundant_copy, false);
-  EXPECT_EQ(obu_header_.obu_trimming_status_flag, false);
-  EXPECT_EQ(obu_header_.obu_extension_flag, false);
+  EXPECT_EQ(obu_header_.type_specific_flag, false);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), false);
 
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, InvalidWhenObuWouldExceedTwoMegabytes_FourByteObuSize) {
@@ -712,9 +743,9 @@ TEST_F(ObuHeaderTest, InvalidWhenObuWouldExceedTwoMegabytes_FourByteObuSize) {
                                       0xff, 0xff, 0xff, 0x7f};
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  EXPECT_FALSE(
-      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_)
-          .ok());
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      Not(IsOk()));
 }
 
 TEST_F(ObuHeaderTest, InvalidWhenObuWouldExceedTwoMegabytes_FiveByteObuSize) {
@@ -723,9 +754,9 @@ TEST_F(ObuHeaderTest, InvalidWhenObuWouldExceedTwoMegabytes_FiveByteObuSize) {
                                       0x80, 0x80, 0x80, 0x80, 0x01};
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  EXPECT_FALSE(
-      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_)
-          .ok());
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      Not(IsOk()));
 }
 
 TEST_F(ObuHeaderTest, InvalidWhenObuWouldExceedTwoMegabytes_MaxByteObuSize) {
@@ -734,9 +765,26 @@ TEST_F(ObuHeaderTest, InvalidWhenObuWouldExceedTwoMegabytes_MaxByteObuSize) {
                                       0xff, 0xff, 0xff, 0xff, 0x0f};
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  EXPECT_FALSE(
-      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_)
-          .ok());
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      Not(IsOk()));
+}
+
+TEST(ObuHeader, ReadAndValidateFailsWithExtensionSizeTooLarge) {
+  constexpr auto kHeaderWithExtensionSizeTooLarge = std::to_array<uint8_t>(
+      {// `obu_type` = kObuIaSequenceHeader, `obu_extension_flag` = 1.
+       kObuIaSequenceHeader << kObuTypeBitShift | kObuExtensionFlagBitMask,
+       // `obu_size`.
+       10,
+       // `extension_header_size`.
+       0x81, 0x80, 0x80, 0x01});
+  ObuHeader header;
+  int64_t payload_serialized_size;
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      absl::MakeConstSpan(kHeaderWithExtensionSizeTooLarge));
+
+  EXPECT_THAT(header.ReadAndValidate(*read_bit_buffer, payload_serialized_size),
+              Not(IsOk()));
 }
 
 TEST_F(ObuHeaderTest, MaxObuSizeWithMinimalLeb128) {
@@ -763,9 +811,9 @@ TEST_F(ObuHeaderTest, InvalidEdgeOverMaxSizeWithMinimalLeb128) {
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
 
-  EXPECT_FALSE(
-      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_)
-          .ok());
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      Not(IsOk()));
 }
 
 TEST_F(ObuHeaderTest, MaxObuSizeWithFixesSizeLebEightBytes) {
@@ -795,9 +843,39 @@ TEST_F(ObuHeaderTest, InvalidEdgeOverMaxSizeWithFixedSizeLebEightBytes) {
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
 
-  EXPECT_FALSE(
-      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_)
-          .ok());
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      Not(IsOk()));
+}
+
+TEST_F(ObuHeaderTest, ReadAndValidateOptionalFieldsFlag) {
+  std::vector<uint8_t> source_data = {
+      // `obu type`, `obu_redundant_copy`, `obu_trimming_status_flag`,
+      // `obu_extension_flag`
+      0b00010010,
+      // `obu_size`
+      0};
+  auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      absl::MakeConstSpan(source_data));
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      IsOk());
+
+  // Validate all OBU Header fields.
+  EXPECT_EQ(obu_header_.obu_type, kObuIaMixPresentation);
+
+  // The obu header consumes till the end of the `source_data` bitstream.
+  EXPECT_EQ(payload_serialized_size_, 0);
+
+  EXPECT_EQ(obu_header_.obu_redundant_copy, false);
+  EXPECT_EQ(obu_header_.GetOptionalFieldsFlag(), true);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), false);
+
+  // No trimming info or extension header present.
+  EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
+  EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateMaxObuSizeWithMinimalTrim) {
@@ -824,13 +902,13 @@ TEST_F(ObuHeaderTest, ReadAndValidateMaxObuSizeWithMinimalTrim) {
   EXPECT_EQ(payload_serialized_size_, 0);
 
   EXPECT_EQ(obu_header_.obu_redundant_copy, false);
-  EXPECT_EQ(obu_header_.obu_trimming_status_flag, true);
-  EXPECT_EQ(obu_header_.obu_extension_flag, false);
+  EXPECT_EQ(obu_header_.GetObuTrimmingStatusFlag(), true);
+  EXPECT_EQ(obu_header_.GetExtensionHeaderFlag(), false);
 
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest,
@@ -847,16 +925,17 @@ TEST_F(ObuHeaderTest,
       0x00};
   auto read_bit_buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  EXPECT_FALSE(
-      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_)
-          .ok());
+  EXPECT_THAT(
+      obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
+      Not(IsOk()));
 }
 
 void ValidateAudioFrameId0WithTrim(const ObuHeader& header) {
   EXPECT_EQ(header.obu_type, kObuIaAudioFrameId0);
   EXPECT_EQ(header.obu_redundant_copy, false);
-  EXPECT_EQ(header.obu_trimming_status_flag, true);
-  EXPECT_EQ(header.obu_extension_flag, false);
+  EXPECT_EQ(header.type_specific_flag, true);
+  EXPECT_EQ(header.GetObuTrimmingStatusFlag(), true);
+  EXPECT_EQ(header.GetExtensionHeaderFlag(), false);
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateTrimmingStatusFlagNonZeroTrimAtEnd) {
@@ -878,8 +957,8 @@ TEST_F(ObuHeaderTest, ReadAndValidateTrimmingStatusFlagNonZeroTrimAtEnd) {
   EXPECT_EQ(payload_serialized_size_, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 1);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 0);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateTrimmingStatusFlagNonZeroTrimAtStart) {
@@ -901,8 +980,8 @@ TEST_F(ObuHeaderTest, ReadAndValidateTrimmingStatusFlagNonZeroTrimAtStart) {
   EXPECT_EQ(payload_serialized_size_, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 2);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, ReadAndValidateTrimmingStatusFlagNonZeroBothTrims) {
@@ -924,8 +1003,8 @@ TEST_F(ObuHeaderTest, ReadAndValidateTrimmingStatusFlagNonZeroBothTrims) {
   EXPECT_EQ(payload_serialized_size_, 0);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_end, 1);
   EXPECT_EQ(obu_header_.num_samples_to_trim_at_start, 2);
-  EXPECT_EQ(obu_header_.extension_header_size, 0);
-  EXPECT_TRUE(obu_header_.extension_header_bytes.empty());
+  EXPECT_EQ(obu_header_.GetExtensionHeaderSize(), 0);
+  EXPECT_FALSE(obu_header_.extension_header_bytes.has_value());
 }
 
 TEST_F(ObuHeaderTest, NegativePayloadSizeNotAcceptable) {
@@ -941,6 +1020,31 @@ TEST_F(ObuHeaderTest, NegativePayloadSizeNotAcceptable) {
   EXPECT_THAT(
       obu_header_.ReadAndValidate(*read_bit_buffer, payload_serialized_size_),
       Not(IsOk()));
+}
+
+TEST(GetIsKeyFrame, ReturnsTrueForKeyFrame) {
+  // The type specific flag represents `is_not_key_frame` for temporal delimiter
+  // OBUs.
+  const ObuHeader header{.obu_type = kObuIaTemporalDelimiter,
+                         .type_specific_flag = false};
+
+  EXPECT_TRUE(header.GetIsKeyFrame());
+}
+
+TEST(GetIsKeyFrame, ReturnsTrueForNonKeyFrame) {
+  // The type specific flag represents `is_not_key_frame` for temporal delimiter
+  // OBUs.
+  const ObuHeader header{.obu_type = kObuIaTemporalDelimiter,
+                         .type_specific_flag = true};
+
+  EXPECT_FALSE(header.GetIsKeyFrame());
+}
+
+TEST(GetIsKeyFrame, ReturnsFalseForNonTemporalDelimiter) {
+  ObuHeader header{.obu_type = kObuIaAudioFrameId0,
+                   .type_specific_flag = false};
+
+  EXPECT_FALSE(header.GetIsKeyFrame());
 }
 
 TEST(PeekObuTypeAndTotalObuSize, Success) {

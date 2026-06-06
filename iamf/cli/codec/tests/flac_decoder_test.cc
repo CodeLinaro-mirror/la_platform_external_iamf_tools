@@ -19,16 +19,19 @@
 #include <vector>
 
 #include "absl/status/status_matchers.h"
+#include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/codec/decoder_base.h"
+#include "iamf/cli/tests/cli_test_utils.h"
+#include "iamf/obu/substream_channel_count.h"
 
 namespace iamf_tools {
 namespace {
 
+using absl::MakeConstSpan;
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
-using ::testing::ElementsAreArray;
 using ::testing::IsNull;
 using ::testing::Not;
 using ::testing::Test;
@@ -43,25 +46,25 @@ constexpr uint32_t kNumSamplesPerFrame = 16;
 constexpr int kNumChannels = 2;
 
 std::unique_ptr<DecoderBase> CreateFlacDecoderExpectNonNull(
-    int num_channels, uint32_t num_samples_per_frame) {
-  auto flac_decoder = FlacDecoder::Create(num_channels, num_samples_per_frame);
+    SubstreamChannelCount channel_count, uint32_t num_samples_per_frame) {
+  auto flac_decoder = FlacDecoder::Create(channel_count, num_samples_per_frame);
   EXPECT_THAT(flac_decoder, IsOkAndHolds(Not(IsNull())));
   return std::move(*flac_decoder);
 }
 
 TEST(Create, Succeeds) {
-  auto flac_decoder = FlacDecoder::Create(kNumChannels, kNumSamplesPerFrame);
+  auto flac_decoder = FlacDecoder::Create(SubstreamChannelCount::MakeCoupled(),
+                                          kNumSamplesPerFrame);
   EXPECT_THAT(flac_decoder, IsOkAndHolds(Not(IsNull())));
 }
 
 TEST(DecodeAudioFrame, SubsequentCallsSucceed) {
-  auto flac_decoder =
-      CreateFlacDecoderExpectNonNull(kNumChannels, kNumSamplesPerFrame);
+  auto flac_decoder = CreateFlacDecoderExpectNonNull(
+      SubstreamChannelCount::MakeCoupled(), kNumSamplesPerFrame);
 
-  EXPECT_THAT(flac_decoder->DecodeAudioFrame(std::vector(
-                  kFlacEncodedFrame.begin(), kFlacEncodedFrame.end())),
+  EXPECT_THAT(flac_decoder->DecodeAudioFrame(MakeConstSpan(kFlacEncodedFrame)),
               IsOk());
-  const std::vector<std::vector<int32_t>> kExpectedDecodedSamples = {
+  const std::vector<std::vector<int32_t>> kExpectedDecodedSamplesInt32 = {
       {0x00010000, 0x00020000, 0x00030000, 0x00040000, 0x00050000, 0x00060000,
        0x00070000, 0x00080000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
        0x00000000, 0x00000000, 0x00000000, 0x00000000},
@@ -71,6 +74,8 @@ TEST(DecodeAudioFrame, SubsequentCallsSucceed) {
        static_cast<int32_t>(0xfff90000), static_cast<int32_t>(0xfff80000),
        0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
        0x00000000, 0x00000000}};
+  const auto kExpectedDecodedSamples =
+      Int32ToInternalSampleType2D(kExpectedDecodedSamplesInt32);
 
   EXPECT_EQ(flac_decoder->ValidDecodedSamples(), kExpectedDecodedSamples);
 
@@ -82,12 +87,12 @@ TEST(DecodeAudioFrame, SubsequentCallsSucceed) {
 }
 
 TEST(DecodeAudioFrame, DoesNotHangOnInvalidFrame) {
-  auto flac_decoder =
-      CreateFlacDecoderExpectNonNull(kNumChannels, kNumSamplesPerFrame);
+  auto flac_decoder = CreateFlacDecoderExpectNonNull(
+      SubstreamChannelCount::MakeCoupled(), kNumSamplesPerFrame);
 
   const std::vector<uint8_t> kInvalidFrame = {0x00};
-  const auto status = flac_decoder->DecodeAudioFrame(
-      std::vector(kInvalidFrame.begin(), kInvalidFrame.end()));
+  const auto status =
+      flac_decoder->DecodeAudioFrame(MakeConstSpan(kInvalidFrame));
 
   // The frame is not valid, but we expect to not hang and get an error status.
   EXPECT_THAT(status, Not(IsOk()));
@@ -97,11 +102,10 @@ TEST(DecodeAudioFrame, FailsOnMismatchedBlocksizeTooLarge) {
   constexpr uint32_t kNumSamplesPerFrame = 15;
   // num_samples_per_channel = 15, but the encoded frame has 16 samples per
   // channel.
-  auto flac_decoder =
-      CreateFlacDecoderExpectNonNull(kNumChannels, kNumSamplesPerFrame);
+  auto flac_decoder = CreateFlacDecoderExpectNonNull(
+      SubstreamChannelCount::MakeCoupled(), kNumSamplesPerFrame);
 
-  EXPECT_THAT(flac_decoder->DecodeAudioFrame(std::vector(
-                  kFlacEncodedFrame.begin(), kFlacEncodedFrame.end())),
+  EXPECT_THAT(flac_decoder->DecodeAudioFrame(MakeConstSpan(kFlacEncodedFrame)),
               Not(IsOk()));
 }
 
@@ -109,11 +113,10 @@ TEST(DecodeAudioFrame, FillsExtraSamplesWithZeros) {
   constexpr uint32_t kNumSamplesPerFrame = 17;
   // num_samples_per_channel = 17, but the actual encoded frame has 16 samples
   // per channel.
-  auto flac_decoder =
-      CreateFlacDecoderExpectNonNull(kNumChannels, kNumSamplesPerFrame);
+  auto flac_decoder = CreateFlacDecoderExpectNonNull(
+      SubstreamChannelCount::MakeCoupled(), kNumSamplesPerFrame);
 
-  EXPECT_THAT(flac_decoder->DecodeAudioFrame(std::vector(
-                  kFlacEncodedFrame.begin(), kFlacEncodedFrame.end())),
+  EXPECT_THAT(flac_decoder->DecodeAudioFrame(MakeConstSpan(kFlacEncodedFrame)),
               IsOk());
   const auto decoded_samples = flac_decoder->ValidDecodedSamples();
 

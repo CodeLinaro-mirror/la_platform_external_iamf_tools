@@ -32,21 +32,29 @@ namespace {
 using ::absl_testing::IsOk;
 using ::testing::ElementsAreArray;
 using ::testing::Eq;
+using ::testing::Not;
+
+FlacMetaBlockStreamInfo MakeFlacMetaBlockStreamInfo() {
+  return FlacMetaBlockStreamInfo{.minimum_block_size = 16,
+                                 .maximum_block_size = 16,
+                                 .sample_rate = 48000,
+                                 .bits_per_sample = 15,
+                                 .total_samples_in_stream = 0};
+}
+
+FlacDecoderConfig MakeFlacDecoderConfig(
+    const FlacMetaBlockStreamInfo& stream_info) {
+  return FlacDecoderConfig{{FlacMetadataBlock{
+      .header = {.block_type = FlacMetaBlockHeader::kFlacStreamInfo},
+      .payload = stream_info}}};
+}
 
 class FlacTest : public testing::Test {
  public:
   FlacTest()
       : num_samples_per_frame_(16),
-        flac_decoder_config_{
-            {{.header = {.last_metadata_block_flag = true,
-                         .block_type = FlacMetaBlockHeader::kFlacStreamInfo,
-                         .metadata_data_block_length = 34},
-              .payload =
-                  FlacMetaBlockStreamInfo{.minimum_block_size = 16,
-                                          .maximum_block_size = 16,
-                                          .sample_rate = 48000,
-                                          .bits_per_sample = 15,
-                                          .total_samples_in_stream = 0}}}} {
+        flac_decoder_config_(
+            MakeFlacDecoderConfig(MakeFlacMetaBlockStreamInfo())) {
     first_stream_info_payload_ = &std::get<FlacMetaBlockStreamInfo>(
         flac_decoder_config_.metadata_blocks_[0].payload);
   }
@@ -118,19 +126,15 @@ TEST_F(FlacTest, WriteDefault) {
 }
 
 TEST_F(FlacTest, CanContainAdditionalBlocks) {
-  flac_decoder_config_.metadata_blocks_[0].header.last_metadata_block_flag =
-      false;
-
   flac_decoder_config_.metadata_blocks_.push_back(FlacMetadataBlock{
-      .header = {.last_metadata_block_flag = false,
-                 .block_type = FlacMetaBlockHeader::kFlacPicture,
-                 .metadata_data_block_length = 3},
+      .header = {.block_type = FlacMetaBlockHeader::kFlacPicture},
       .payload = std::vector<uint8_t>{'a', 'b', 'c'}});
 
   flac_decoder_config_.metadata_blocks_.push_back(FlacMetadataBlock{
-      .header = {.last_metadata_block_flag = true,
-                 .block_type = FlacMetaBlockHeader::kFlacApplication,
-                 .metadata_data_block_length = 3},
+      .header =
+          {
+              .block_type = FlacMetaBlockHeader::kFlacApplication,
+          },
       .payload = std::vector<uint8_t>{'d', 'e', 'f'}});
 
   expected_decoder_config_payload_ = {
@@ -173,44 +177,14 @@ TEST_F(FlacTest, CanContainAdditionalBlocks) {
   TestWriteDecoderConfig();
 }
 
-TEST_F(FlacTest, IllegalMetadataBlockLengthInconsistent) {
-  flac_decoder_config_.metadata_blocks_[0].header.last_metadata_block_flag =
-      false;
-
-  // `metadata_data_block_length` is inconsistent with the payload.
-  flac_decoder_config_.metadata_blocks_.push_back(FlacMetadataBlock{
-      .header = {.last_metadata_block_flag = true,
-                 .block_type = FlacMetaBlockHeader::kFlacPicture,
-                 .metadata_data_block_length = 10},
-      .payload = std::vector<uint8_t>{'a', 'b', 'c'}});
-
-  expected_write_status_code_ = absl::StatusCode::kUnknown;
-  TestWriteDecoderConfig();
-}
-
-TEST_F(FlacTest, IllegalExtraneousLastMetadataBlockFlag) {
-  // The final block and only the final block MUST have
-  // `last_metadata_block_flag` set.
-  flac_decoder_config_.metadata_blocks_[0].header.last_metadata_block_flag =
-      true;
-  flac_decoder_config_.metadata_blocks_.push_back(FlacMetadataBlock{
-      .header = {.last_metadata_block_flag = true,
-                 .block_type = FlacMetaBlockHeader::kFlacPicture,
-                 .metadata_data_block_length = 3},
-      .payload = std::vector<uint8_t>{'a', 'b', 'c'}});
-
-  expected_write_status_code_ = absl::StatusCode::kInvalidArgument;
-  TestWriteDecoderConfig();
-}
-
 TEST_F(FlacTest, IllegalStreamInfoMustBeFirstBlock) {
   flac_decoder_config_.metadata_blocks_.insert(
       flac_decoder_config_.metadata_blocks_.begin(),
-      FlacMetadataBlock{
-          .header = {.last_metadata_block_flag = true,
-                     .block_type = FlacMetaBlockHeader::kFlacPicture,
-                     .metadata_data_block_length = 3},
-          .payload = std::vector<uint8_t>{'a', 'b', 'c'}});
+      FlacMetadataBlock{.header =
+                            {
+                                .block_type = FlacMetaBlockHeader::kFlacPicture,
+                            },
+                        .payload = std::vector<uint8_t>{'a', 'b', 'c'}});
 
   ASSERT_EQ(flac_decoder_config_.metadata_blocks_.back().header.block_type,
             FlacMetaBlockHeader::kFlacStreamInfo);
@@ -220,16 +194,14 @@ TEST_F(FlacTest, IllegalStreamInfoMustBeFirstBlock) {
 
 TEST_F(FlacTest, IllegalStreamInfoMustBePresent) {
   flac_decoder_config_.metadata_blocks_[0].header = {
-      .last_metadata_block_flag = true,
-      .block_type = FlacMetaBlockHeader::kFlacPadding,
-      .metadata_data_block_length = 0};
+      .block_type = FlacMetaBlockHeader::kFlacPadding};
   expected_write_status_code_ = absl::StatusCode::kInvalidArgument;
   TestWriteDecoderConfig();
 }
 
 TEST_F(FlacTest, WriteBitsPerSampleMin) {
   first_stream_info_payload_->bits_per_sample =
-      FlacStreamInfoStrictConstraints::kMinBitsPerSample;
+      FlacStreamInfoStrictConstraints::kMinSerializedBitsPerSample;
 
   expected_decoder_config_payload_ = {
       // `last_metadata_block_flag` and `block_type` fields.
@@ -249,7 +221,7 @@ TEST_F(FlacTest, WriteBitsPerSampleMin) {
       (0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           (FlacStreamInfoStrictConstraints::kNumberOfChannels << 1),
-      3 << 4 |
+      15 << 4 |
           // `total_samples_in_stream` (36 bits).
           0,
       0x00, 0x00, 0x00, 0x00,
@@ -261,7 +233,7 @@ TEST_F(FlacTest, WriteBitsPerSampleMin) {
 
 TEST_F(FlacTest, WriteBitsPerSampleMax) {
   first_stream_info_payload_->bits_per_sample =
-      FlacStreamInfoStrictConstraints::kMaxBitsPerSample;
+      FlacStreamInfoStrictConstraints::kMaxSerializedBitsPerSample;
 
   expected_decoder_config_payload_ = {
       // `last_metadata_block_flag` and `block_type` fields.
@@ -297,7 +269,7 @@ TEST_F(FlacTest, WriteVaryMostLegalFields) {
       FlacMetaBlockStreamInfo{.minimum_block_size = 64,
                               .maximum_block_size = 64,
                               .sample_rate = 48000,
-                              .bits_per_sample = 7,
+                              .bits_per_sample = 15,
                               .total_samples_in_stream = 100};
 
   expected_decoder_config_payload_ = {
@@ -318,7 +290,7 @@ TEST_F(FlacTest, WriteVaryMostLegalFields) {
       (0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           FlacStreamInfoStrictConstraints::kNumberOfChannels << 1,
-      7 << 4 |
+      15 << 4 |
           // `total_samples_in_stream` (36 bits).
           0,
       0x00, 0x00, 0x00, 100,
@@ -346,8 +318,8 @@ TEST_F(FlacTest, WriteSampleRateMin) {
       // `maximum_frame_size`.
       0, 0, 0,
       // `sample_rate` (20 bits)
-      0x00, 0x00,
-      (0x1 << 4) |
+      0x01, 0xf4,
+      (0x0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           (FlacStreamInfoStrictConstraints::kNumberOfChannels << 1),
       15 << 4 |
@@ -378,8 +350,8 @@ TEST_F(FlacTest, WriteSampleRateMax) {
       // `maximum_frame_size`.
       0, 0, 0,
       // `sample_rate` (20 bits)
-      0x9f, 0xff,
-      (0x6 << 4) |
+      0x2e, 0xe0,
+      (0x0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           (FlacStreamInfoStrictConstraints::kNumberOfChannels << 1),
       15 << 4 |
@@ -412,13 +384,6 @@ TEST_F(FlacTest, InvalidBitsPerSampleZero) {
 
 TEST_F(FlacTest, InvalidBitsPerSampleTooLow) {
   first_stream_info_payload_->bits_per_sample = 2;
-  expected_write_status_code_ = absl::StatusCode::kInvalidArgument;
-  TestWriteDecoderConfig();
-}
-
-TEST_F(FlacTest, InvalidLastMetadataFlag) {
-  flac_decoder_config_.metadata_blocks_[0].header.last_metadata_block_flag =
-      false;
   expected_write_status_code_ = absl::StatusCode::kInvalidArgument;
   TestWriteDecoderConfig();
 }
@@ -575,110 +540,136 @@ TEST(GetRequiredAudioRollDistance, ReturnsFixedValue) {
             kAudioRollDistance);
 }
 
-TEST_F(FlacTest, GetOutputSampleRateMin) {
-  first_stream_info_payload_->sample_rate =
-      FlacStreamInfoStrictConstraints::kMinSampleRate;
+FlacDecoderConfig MakeFlacDecoderConfigWithSampleRate(uint32_t sample_rate) {
+  FlacMetaBlockStreamInfo stream_info = MakeFlacMetaBlockStreamInfo();
+  stream_info.sample_rate = sample_rate;
+  return MakeFlacDecoderConfig(stream_info);
+}
+
+TEST(GetOutputSampleRate, Min) {
+  FlacDecoderConfig flac_decoder_config = MakeFlacDecoderConfigWithSampleRate(
+      FlacStreamInfoStrictConstraints::kMinSampleRate);
 
   uint32_t output_sample_rate;
-  EXPECT_THAT(flac_decoder_config_.GetOutputSampleRate(output_sample_rate),
+  EXPECT_THAT(flac_decoder_config.GetOutputSampleRate(output_sample_rate),
               IsOk());
   EXPECT_EQ(output_sample_rate,
             FlacStreamInfoStrictConstraints::kMinSampleRate);
 }
 
-TEST_F(FlacTest, GetOutputSampleRateMax) {
-  first_stream_info_payload_->sample_rate =
-      FlacStreamInfoStrictConstraints::kMaxSampleRate;
+TEST(GetOutputSampleRate, Max) {
+  FlacDecoderConfig flac_decoder_config = MakeFlacDecoderConfigWithSampleRate(
+      FlacStreamInfoStrictConstraints::kMaxSampleRate);
 
   uint32_t output_sample_rate;
-  EXPECT_THAT(flac_decoder_config_.GetOutputSampleRate(output_sample_rate),
+  EXPECT_THAT(flac_decoder_config.GetOutputSampleRate(output_sample_rate),
               IsOk());
   EXPECT_EQ(output_sample_rate,
             FlacStreamInfoStrictConstraints::kMaxSampleRate);
 }
 
-TEST_F(FlacTest, InvalidGetOutputSampleRateTooLow) {
-  ASSERT_GT(FlacStreamInfoStrictConstraints::kMinSampleRate, 0);
-  first_stream_info_payload_->sample_rate =
-      FlacStreamInfoStrictConstraints::kMinSampleRate - 1;
+TEST(GetOutputSampleRate, InvalidTooLow) {
+  FlacDecoderConfig flac_decoder_config = MakeFlacDecoderConfigWithSampleRate(
+      FlacStreamInfoStrictConstraints::kMinSampleRate - 1);
 
   uint32_t output_sample_rate;
-  EXPECT_FALSE(
-      flac_decoder_config_.GetOutputSampleRate(output_sample_rate).ok());
+  EXPECT_THAT(flac_decoder_config.GetOutputSampleRate(output_sample_rate),
+              Not(IsOk()));
+  EXPECT_EQ(output_sample_rate, 0);
 }
 
-TEST_F(FlacTest, InvalidGetOutputSampleRateTooHigh) {
-  ASSERT_LT(FlacStreamInfoStrictConstraints::kMaxSampleRate,
-            std::numeric_limits<uint32_t>::max());
-  first_stream_info_payload_->sample_rate =
-      FlacStreamInfoStrictConstraints::kMaxSampleRate + 1;
+TEST(GetOutputSampleRate, InvalidTooHigh) {
+  FlacDecoderConfig flac_decoder_config = MakeFlacDecoderConfigWithSampleRate(
+      FlacStreamInfoStrictConstraints::kMaxSampleRate + 1);
 
   uint32_t output_sample_rate;
-  EXPECT_FALSE(
-      flac_decoder_config_.GetOutputSampleRate(output_sample_rate).ok());
+  EXPECT_THAT(flac_decoder_config.GetOutputSampleRate(output_sample_rate),
+              Not(IsOk()));
+  EXPECT_EQ(output_sample_rate, 0);
 }
 
-TEST_F(FlacTest, InvalidGetOutputSampleRateWithNoStreamInfo) {
-  flac_decoder_config_.metadata_blocks_.clear();
+TEST(GetOutputSampleRate, InvalidWithNoStreamInfo) {
+  FlacDecoderConfig flac_decoder_config = MakeFlacDecoderConfigWithSampleRate(
+      FlacStreamInfoStrictConstraints::kMinSampleRate);
+  flac_decoder_config.metadata_blocks_.clear();
 
   uint32_t output_sample_rate;
-  EXPECT_FALSE(
-      flac_decoder_config_.GetOutputSampleRate(output_sample_rate).ok());
+  EXPECT_THAT(flac_decoder_config.GetOutputSampleRate(output_sample_rate),
+              Not(IsOk()));
+  EXPECT_EQ(output_sample_rate, 0);
 }
 
-TEST_F(FlacTest, GetBitsPerSampleMin) {
-  first_stream_info_payload_->bits_per_sample =
-      FlacStreamInfoStrictConstraints::kMinBitsPerSample;
+FlacDecoderConfig MakeFlacDecoderConfigWithBitsPerSample(
+    uint8_t bits_per_sample) {
+  FlacMetaBlockStreamInfo stream_info = MakeFlacMetaBlockStreamInfo();
+  stream_info.bits_per_sample = bits_per_sample;
+  return MakeFlacDecoderConfig(stream_info);
+}
+
+TEST(GetBitDepthToMeasureLoudness, Min) {
+  FlacDecoderConfig flac_decoder_config =
+      MakeFlacDecoderConfigWithBitsPerSample(
+          FlacStreamInfoStrictConstraints::kMinSerializedBitsPerSample);
 
   uint8_t output_bit_depth;
   EXPECT_THAT(
-      flac_decoder_config_.GetBitDepthToMeasureLoudness(output_bit_depth),
+      flac_decoder_config.GetBitDepthToMeasureLoudness(output_bit_depth),
       IsOk());
   EXPECT_EQ(output_bit_depth,
-            FlacStreamInfoStrictConstraints::kMinBitsPerSample + 1);
+            FlacStreamInfoStrictConstraints::kMinBitsPerSample);
 }
 
-TEST_F(FlacTest, GetBitsPerSampleMax) {
-  first_stream_info_payload_->bits_per_sample =
-      FlacStreamInfoStrictConstraints::kMaxBitsPerSample;
+TEST(GetBitDepthToMeasureLoudness, Max) {
+  FlacDecoderConfig flac_decoder_config =
+      MakeFlacDecoderConfigWithBitsPerSample(
+          FlacStreamInfoStrictConstraints::kMaxSerializedBitsPerSample);
 
   uint8_t output_bit_depth;
   EXPECT_THAT(
-      flac_decoder_config_.GetBitDepthToMeasureLoudness(output_bit_depth),
+      flac_decoder_config.GetBitDepthToMeasureLoudness(output_bit_depth),
       IsOk());
   EXPECT_EQ(output_bit_depth,
-            FlacStreamInfoStrictConstraints::kMaxBitsPerSample + 1);
+            FlacStreamInfoStrictConstraints::kMaxBitsPerSample);
 }
 
-TEST_F(FlacTest, GetBitsPerSampleMinTooLow) {
-  ASSERT_GT(FlacStreamInfoStrictConstraints::kMinBitsPerSample, 0);
-  first_stream_info_payload_->bits_per_sample =
-      FlacStreamInfoStrictConstraints::kMinBitsPerSample - 1;
-  uint8_t unused_output_bit_depth;
-  EXPECT_FALSE(
-      flac_decoder_config_.GetBitDepthToMeasureLoudness(unused_output_bit_depth)
-          .ok());
+TEST(GetBitDepthToMeasureLoudness, MinTooLow) {
+  ASSERT_GT(FlacStreamInfoStrictConstraints::kMinSerializedBitsPerSample, 0);
+  FlacDecoderConfig flac_decoder_config =
+      MakeFlacDecoderConfigWithBitsPerSample(
+          FlacStreamInfoStrictConstraints::kMinSerializedBitsPerSample - 1);
+
+  uint8_t output_bit_depth;
+  EXPECT_THAT(
+      flac_decoder_config.GetBitDepthToMeasureLoudness(output_bit_depth),
+      Not(IsOk()));
+  EXPECT_EQ(output_bit_depth, 0);
 }
 
-TEST_F(FlacTest, GetBitsPerSampleMaxTooHigh) {
-  ASSERT_LT(FlacStreamInfoStrictConstraints::kMaxBitsPerSample,
+TEST(GetBitDepthToMeasureLoudness, MaxTooHigh) {
+  ASSERT_LT(FlacStreamInfoStrictConstraints::kMaxSerializedBitsPerSample,
             std::numeric_limits<uint32_t>::max());
-  first_stream_info_payload_->bits_per_sample =
-      FlacStreamInfoStrictConstraints::kMaxBitsPerSample + 1;
+  FlacDecoderConfig flac_decoder_config =
+      MakeFlacDecoderConfigWithBitsPerSample(
+          FlacStreamInfoStrictConstraints::kMaxSerializedBitsPerSample + 1);
 
-  uint8_t unused_output_bit_depth;
-  EXPECT_FALSE(
-      flac_decoder_config_.GetBitDepthToMeasureLoudness(unused_output_bit_depth)
-          .ok());
+  uint8_t output_bit_depth;
+  EXPECT_THAT(
+      flac_decoder_config.GetBitDepthToMeasureLoudness(output_bit_depth),
+      Not(IsOk()));
+  EXPECT_EQ(output_bit_depth, 0);
 }
 
-TEST_F(FlacTest, InvalidGetBitsPerSampleWithNoStreamInfo) {
-  flac_decoder_config_.metadata_blocks_.clear();
+TEST(GetBitDepthToMeasureLoudness, InvalidWithNoStreamInfo) {
+  FlacDecoderConfig flac_decoder_config =
+      MakeFlacDecoderConfigWithBitsPerSample(
+          FlacStreamInfoStrictConstraints::kMinSerializedBitsPerSample);
+  flac_decoder_config.metadata_blocks_.clear();
 
-  uint8_t unused_output_bit_depth;
-  EXPECT_FALSE(
-      flac_decoder_config_.GetBitDepthToMeasureLoudness(unused_output_bit_depth)
-          .ok());
+  uint8_t output_bit_depth;
+  EXPECT_THAT(
+      flac_decoder_config.GetBitDepthToMeasureLoudness(output_bit_depth),
+      Not(IsOk()));
+  EXPECT_EQ(output_bit_depth, 0);
 }
 
 TEST_F(FlacTest, GetTotalNumSamplesInStreamMin) {
@@ -712,18 +703,18 @@ TEST_F(FlacTest, InvalidGetTotalNumSamplesInStreamTooHigh) {
       FlacStreamInfoStrictConstraints::kMaxTotalSamplesInStream + 1;
 
   uint64_t output_total_samples_in_stream;
-  EXPECT_FALSE(flac_decoder_config_
-                   .GetTotalSamplesInStream(output_total_samples_in_stream)
-                   .ok());
+  EXPECT_THAT(flac_decoder_config_.GetTotalSamplesInStream(
+                  output_total_samples_in_stream),
+              Not(IsOk()));
 }
 
 TEST_F(FlacTest, InvalidGetTotalNumSamplesInStreamWithNoStreamInfo) {
   flac_decoder_config_.metadata_blocks_.clear();
 
   uint64_t output_total_samples_in_stream;
-  EXPECT_FALSE(flac_decoder_config_
-                   .GetTotalSamplesInStream(output_total_samples_in_stream)
-                   .ok());
+  EXPECT_THAT(flac_decoder_config_.GetTotalSamplesInStream(
+                  output_total_samples_in_stream),
+              Not(IsOk()));
 }
 
 // ============================================================================
@@ -749,7 +740,7 @@ TEST(ReadAndValidateTest, ReadAndValidateStreamInfoSuccess) {
       (0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           FlacStreamInfoStrictConstraints::kNumberOfChannels << 1,
-      7 << 4 |
+      15 << 4 |
           // `total_samples_in_stream` (36 bits).
           0,
       0x00, 0x00, 0x00, 100,
@@ -766,7 +757,6 @@ TEST(ReadAndValidateTest, ReadAndValidateStreamInfoSuccess) {
   EXPECT_EQ(decoder_config.metadata_blocks_.size(), 1);
   FlacMetaBlockHeader header = decoder_config.metadata_blocks_[0].header;
   EXPECT_EQ(header.block_type, FlacMetaBlockHeader::kFlacStreamInfo);
-  EXPECT_EQ(header.metadata_data_block_length, 34);
   FlacMetaBlockStreamInfo stream_info = std::get<FlacMetaBlockStreamInfo>(
       decoder_config.metadata_blocks_[0].payload);
   EXPECT_EQ(stream_info.minimum_block_size, 64);
@@ -776,7 +766,7 @@ TEST(ReadAndValidateTest, ReadAndValidateStreamInfoSuccess) {
   EXPECT_EQ(stream_info.sample_rate, 48000);
   EXPECT_EQ(stream_info.number_of_channels,
             FlacStreamInfoStrictConstraints::kNumberOfChannels);
-  EXPECT_EQ(stream_info.bits_per_sample, 7);
+  EXPECT_EQ(stream_info.bits_per_sample, 15);
   EXPECT_EQ(stream_info.total_samples_in_stream, 100);
   EXPECT_EQ(stream_info.md5_signature,
             FlacStreamInfoLooseConstraints::kMd5Signature);
@@ -831,23 +821,16 @@ TEST(ReadAndValidateTest, ReadAndValidateCanReadMultipleMetadataBlocks) {
   // just check that it is not labelled as the last block.
   EXPECT_THAT(decoder_config.metadata_blocks_[0].header.block_type,
               Eq(FlacMetaBlockHeader::kFlacStreamInfo));
-  EXPECT_FALSE(
-      decoder_config.metadata_blocks_[0].header.last_metadata_block_flag);
 
   EXPECT_THAT(decoder_config.metadata_blocks_.size(), Eq(3));
   auto& picture_block = decoder_config.metadata_blocks_[1];
   auto& application_block = decoder_config.metadata_blocks_[2];
 
-  // Check that the subsequent blocks have the correct header (block type,
-  // payload length, last block flag).
+  // Check that the subsequent blocks have the correct header.
   EXPECT_THAT(picture_block.header.block_type,
               Eq(FlacMetaBlockHeader::kFlacPicture));
   EXPECT_THAT(application_block.header.block_type,
               Eq(FlacMetaBlockHeader::kFlacApplication));
-  EXPECT_THAT(picture_block.header.metadata_data_block_length, Eq(3));
-  EXPECT_THAT(application_block.header.metadata_data_block_length, Eq(3));
-  EXPECT_FALSE(picture_block.header.last_metadata_block_flag);
-  EXPECT_TRUE(application_block.header.last_metadata_block_flag);
 
   // Check that the subsequent blocks have the correct payload variant and
   // contents.
@@ -883,7 +866,7 @@ TEST(ReadAndValidate, ReadsInvalidMd5Signature) {
       (0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           FlacStreamInfoStrictConstraints::kNumberOfChannels << 1,
-      7 << 4 |
+      15 << 4 |
           // `total_samples_in_stream` (36 bits).
           0,
       0x00, 0x00, 0x00, 100,
@@ -931,7 +914,7 @@ TEST(ReadAndValidateTest, ReadsInvalidFrameSizes) {
       (0 << 4) |
           // `number_of_channels` (3 bits) and `bits_per_sample` (5 bits).
           FlacStreamInfoStrictConstraints::kNumberOfChannels << 1,
-      7 << 4 |
+      15 << 4 |
           // `total_samples_in_stream` (36 bits).
           0,
       0x00, 0x00, 0x00, 100,

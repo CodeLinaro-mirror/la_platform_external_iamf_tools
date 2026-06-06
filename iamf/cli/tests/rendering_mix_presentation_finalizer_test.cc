@@ -23,8 +23,8 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
-#include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/str_cat.h"
@@ -35,10 +35,13 @@
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/loudness_calculator_base.h"
 #include "iamf/cli/loudness_calculator_factory_base.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/codec_config.pb.h"
+#include "iamf/cli/proto/output_audio_format.pb.h"
+#include "iamf/cli/proto_conversion/output_audio_format_utils.h"
 #include "iamf/cli/proto_conversion/proto_to_obu/codec_config_generator.h"
 #include "iamf/cli/renderer/audio_element_renderer_base.h"
 #include "iamf/cli/renderer_factory.h"
@@ -50,6 +53,7 @@
 #include "iamf/obu/audio_element.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/mix_presentation.h"
+#include "iamf/obu/rendering_config.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/repeated_ptr_field.h"
 
@@ -63,8 +67,12 @@ using ::testing::_;
 using ::testing::Eq;
 using ::testing::IsEmpty;
 using ::testing::Not;
-using testing::Return;
+using ::testing::Return;
 using enum ChannelLabel::Label;
+
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 using absl::StatusCode::kFailedPrecondition;
 
@@ -76,9 +84,9 @@ const std::optional<uint8_t> kNoOverrideBitDepth = std::nullopt;
 constexpr absl::string_view kSuffixAfterMixPresentationId =
     "_first_submix_first_layout.wav";
 
-constexpr uint32_t kMixPresentationId = 42;
+constexpr uint32_t kMixPresentationId = 13;
 constexpr uint32_t kCodecConfigId = 42;
-constexpr uint32_t kAudioElementId = 42;
+constexpr uint32_t kAudioElementId = 67;
 constexpr int kNumchannelsForMono = 1;
 constexpr uint32_t kBitDepth = 16;
 constexpr uint32_t kSampleRate = 48000;
@@ -104,14 +112,30 @@ class MockRenderer : public AudioElementRendererBase {
                size_t num_output_channels)
       : AudioElementRendererBase(ordered_labels,
                                  static_cast<size_t>(kNumSamplesPerFrame),
-                                 num_output_channels) {}
+                                 num_output_channels),
+        kAllZeroRenderedSamples(
+            num_output_channels,
+            std::vector<InternalSampleType>(kNumSamplesPerFrame)) {
+    // Reset the `rendered_samples_` so that subsequent `Flush()` can output
+    // non-empty results.
+    ON_CALL(*this, RenderSamples(_))
+        .WillByDefault(testing::InvokeWithoutArgs(
+            this, &MockRenderer::ResetRenderedSamples));
+  }
   MockRenderer() : MockRenderer({}, 0) {}
 
-  MOCK_METHOD(
-      absl::Status, RenderSamples,
-      (absl::Span<const absl::Span<const InternalSampleType>> samples_to_render,
-       std::vector<InternalSampleType>& rendered_samples),
-      (override));
+  MOCK_METHOD(absl::Status, RenderSamples,
+              (absl::Span<const absl::Span<const InternalSampleType>>
+                   samples_to_render),
+              (override));
+
+ private:
+  absl::Status ResetRenderedSamples() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_) {
+    rendered_samples_ = kAllZeroRenderedSamples;
+    return absl::OkStatus();
+  }
+
+  const std::vector<std::vector<InternalSampleType>> kAllZeroRenderedSamples;
 };
 
 class MockRendererFactory : public RendererFactoryBase {
@@ -125,7 +149,8 @@ class MockRendererFactory : public RendererFactoryBase {
                AudioElementObu::AudioElementType audio_element_type,
                const AudioElementObu::AudioElementConfig& audio_element_config,
                const RenderingConfig& rendering_config,
-               const Layout& loudness_layout, size_t num_samples_per_frame),
+               const Layout& loudness_layout, size_t num_samples_per_frame,
+               size_t sample_rate),
               (const, override));
 };
 
@@ -141,8 +166,8 @@ class AlwaysNullRendererFactory : public RendererFactoryBase {
       AudioElementObu::AudioElementType /*audio_element_type*/,
       const AudioElementObu::AudioElementConfig& /*audio_element_config*/,
       const RenderingConfig& /*rendering_config*/,
-      const Layout& /*loudness_layout*/,
-      size_t /*num_samples_per_frame*/) const override {
+      const Layout& /*loudness_layout*/, size_t /*num_samples_per_frame*/,
+      size_t /*sample_rate*/) const override {
     return nullptr;
   }
 };
@@ -156,8 +181,8 @@ class AlwaysNullLoudnessCalculatorFactory
 
   std::unique_ptr<LoudnessCalculatorBase> CreateLoudnessCalculator(
       const MixPresentationLayout& /*layout*/,
-      uint32_t /*num_samples_per_frame*/, int32_t /*rendered_sample_rate*/,
-      int32_t /*rendered_bit_depth*/) const override {
+      uint32_t /*num_samples_per_frame*/,
+      int32_t /*rendered_sample_rate*/) const override {
     return nullptr;
   }
 };
@@ -205,12 +230,10 @@ class FinalizerTest : public ::testing::Test {
 
   void AddLabeledFrame(DecodedUleb128 audio_element_id,
                        const LabelSamplesMap& label_to_samples,
-                       InternalTimestamp end_timestamp,
                        uint32_t samples_to_trim_at_end = 0,
                        uint32_t samples_to_trim_at_start = 0) {
     IdLabeledFrameMap id_to_labeled_frame;
     id_to_labeled_frame[audio_element_id] = {
-        .end_timestamp = end_timestamp,
         .samples_to_trim_at_end = samples_to_trim_at_end,
         .samples_to_trim_at_start = samples_to_trim_at_start,
         .label_to_samples = label_to_samples};
@@ -221,7 +244,7 @@ class FinalizerTest : public ::testing::Test {
     InitPrerequisiteObusForMonoInput(kAudioElementId);
     AddMixPresentationObuForMonoOutput(kMixPresentationId);
     const LabelSamplesMap kLabelToSamples = {{kMono, {0, 1}}};
-    AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+    AddLabeledFrame(kAudioElementId, kLabelToSamples);
   }
 
   RenderingMixPresentationFinalizer CreateFinalizerExpectOk() {
@@ -234,9 +257,7 @@ class FinalizerTest : public ::testing::Test {
 
   void ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout() {
     sample_processor_factory_ =
-        [output_directory = output_directory_,
-         output_wav_file_bit_depth_override =
-             output_wav_file_bit_depth_override_](
+        [output_directory = output_directory_](
             DecodedUleb128 mix_presentation_id, int sub_mix_index,
             int layout_index, const Layout&, int num_channels, int sample_rate,
             int bit_depth,
@@ -244,28 +265,23 @@ class FinalizerTest : public ::testing::Test {
       if (sub_mix_index != 0 || layout_index != 0) {
         return nullptr;
       }
-      // Obey the override bit depth. But if it is not set, just match the input
-      // audio.
-      const uint8_t wav_file_bit_depth =
-          output_wav_file_bit_depth_override.value_or(bit_depth);
       const auto wav_path =
           absl::StrCat(output_directory.string(), "_id_", mix_presentation_id,
                        kSuffixAfterMixPresentationId);
-      return WavWriter::Create(wav_path, num_channels, sample_rate,
-                               wav_file_bit_depth, num_samples_per_frame);
+      return WavWriter::Create(wav_path, num_channels, sample_rate, bit_depth,
+                               num_samples_per_frame);
     };
+    ApplyOutputAudioFormatToSampleProcessorFactory(output_audio_format_,
+                                                   sample_processor_factory_);
   }
 
   void IterativeRenderingExpectOk(
       RenderingMixPresentationFinalizer& finalizer,
       const std::list<ParameterBlockWithData>& parameter_blocks) {
-    InternalTimestamp start_timestamp = 0;
     for (const auto& id_to_labeled_frame : ordered_labeled_frames_) {
       ASSERT_TRUE(id_to_labeled_frame.contains(kAudioElementId));
-      EXPECT_THAT(finalizer.PushTemporalUnit(
-                      id_to_labeled_frame, start_timestamp,
-                      id_to_labeled_frame.at(kAudioElementId).end_timestamp,
-                      parameter_blocks),
+      EXPECT_THAT(finalizer.PushTemporalUnit(id_to_labeled_frame, kStartTime,
+                                             kEndTime, parameter_blocks),
                   IsOk());
     }
 
@@ -278,16 +294,16 @@ class FinalizerTest : public ::testing::Test {
 
  protected:
   // Prerequisite OBUs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_configs_;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements_;
-  std::list<MixPresentationObu> obus_to_finalize_;
+  CodecConfigsById codec_configs_;
+  AudioElementsById audio_elements_;
+  MixPresentationObus obus_to_finalize_;
   std::list<ParameterBlockWithData> parameter_blocks_;
 
   // Finalizer create settings. Default to simplistic inputs that disable
   // most features.
   std::filesystem::path output_directory_ = GetAndCreateOutputDirectory("");
-  std::optional<uint8_t> output_wav_file_bit_depth_override_ =
-      kNoOverrideBitDepth;
+  iamf_tools_cli_proto::OutputAudioFormat output_audio_format_ =
+      iamf_tools_cli_proto::OUTPUT_FORMAT_WAV_BIT_DEPTH_AUTOMATIC;
   bool validate_loudness_ = kDontValidateLoudness;
   std::unique_ptr<RendererFactoryBase> renderer_factory_;
   std::unique_ptr<LoudnessCalculatorFactoryBase> loudness_calculator_factory_;
@@ -298,7 +314,7 @@ class FinalizerTest : public ::testing::Test {
 
   std::vector<IdLabeledFrameMap> ordered_labeled_frames_;
 
-  std::list<MixPresentationObu> finalized_obus_;
+  MixPresentationObus finalized_obus_;
 };
 
 // =Tests that the create function does not crash with various modes disabled.=
@@ -352,11 +368,11 @@ TEST_F(FinalizerTest, CreateFailsWitMismatchingNumSamplesPerFrame) {
       kMixPresentationId, {kAudioElementId, kStereoAudioElementId},
       /*common_parameter_id=*/999, kCommonParameterRate, obus_to_finalize_);
 
-  EXPECT_FALSE(RenderingMixPresentationFinalizer::Create(
-                   renderer_factory_.get(), loudness_calculator_factory_.get(),
-                   audio_elements_, sample_processor_factory_,
-                   obus_to_finalize_)
-                   .ok());
+  EXPECT_THAT(
+      RenderingMixPresentationFinalizer::Create(
+          renderer_factory_.get(), loudness_calculator_factory_.get(),
+          audio_elements_, sample_processor_factory_, obus_to_finalize_),
+      Not(IsOk()));
 }
 
 // =========== Tests that work is delegated to the renderer factory. ===========
@@ -364,20 +380,20 @@ TEST_F(FinalizerTest, ForwardsAudioElementToRenderer) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
 
   // We expect audio-element related arguments to be forwarded from the OBUs to
   // the renderer factory.
   auto mock_renderer_factory = std::make_unique<MockRendererFactory>();
   const auto& forwarded_audio_element = audio_elements_.at(kAudioElementId);
-  EXPECT_CALL(
-      *mock_renderer_factory,
-      CreateRendererForLayout(
-          forwarded_audio_element.obu.audio_substream_ids_,
-          forwarded_audio_element.substream_id_to_labels,
-          forwarded_audio_element.obu.GetAudioElementType(),
-          forwarded_audio_element.obu.config_, _, _,
-          forwarded_audio_element.codec_config->GetNumSamplesPerFrame()));
+  EXPECT_CALL(*mock_renderer_factory,
+              CreateRendererForLayout(
+                  forwarded_audio_element.obu.audio_substream_ids_,
+                  forwarded_audio_element.substream_id_to_labels,
+                  forwarded_audio_element.obu.GetAudioElementType(),
+                  forwarded_audio_element.obu.config_, _, _,
+                  forwarded_audio_element.codec_config->GetNumSamplesPerFrame(),
+                  forwarded_audio_element.codec_config->GetOutputSampleRate()));
   renderer_factory_ = std::move(mock_renderer_factory);
 
   auto finalizer = CreateFinalizerExpectOk();
@@ -387,7 +403,7 @@ TEST_F(FinalizerTest, ForwardsRenderingConfigToRenderer) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
 
   // We expect arguments to be forwarded from the OBUs to the renderer factory.
   auto mock_renderer_factory = std::make_unique<MockRendererFactory>();
@@ -396,7 +412,7 @@ TEST_F(FinalizerTest, ForwardsRenderingConfigToRenderer) {
       forwarded_sub_mix.audio_elements[0].rendering_config;
   EXPECT_CALL(
       *mock_renderer_factory,
-      CreateRendererForLayout(_, _, _, _, forwarded_rendering_config, _, _));
+      CreateRendererForLayout(_, _, _, _, forwarded_rendering_config, _, _, _));
   renderer_factory_ = std::move(mock_renderer_factory);
 
   CreateFinalizerExpectOk();
@@ -406,14 +422,14 @@ TEST_F(FinalizerTest, ForwardsLayoutToRenderer) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
 
   // We expect arguments to be forwarded from the OBUs to the renderer factory.
   auto mock_renderer_factory = std::make_unique<MockRendererFactory>();
   const auto& forwarded_sub_mix = obus_to_finalize_.front().sub_mixes_[0];
   const auto& forwarded_layout = forwarded_sub_mix.layouts[0].loudness_layout;
   EXPECT_CALL(*mock_renderer_factory,
-              CreateRendererForLayout(_, _, _, _, _, forwarded_layout, _));
+              CreateRendererForLayout(_, _, _, _, _, forwarded_layout, _, _));
   renderer_factory_ = std::move(mock_renderer_factory);
 
   CreateFinalizerExpectOk();
@@ -423,20 +439,19 @@ TEST_F(FinalizerTest, ForwardsOrderedSamplesToRenderer) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0, 1}}, {kR2, {2, 3}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
 
   // We expect arguments to be forwarded from the OBUs to the renderer.
   auto mock_renderer = std::make_unique<MockRenderer>(kStereoLabels, 2);
-  std::vector<InternalSampleType> rendered_samples;
   const std::vector<std::vector<InternalSampleType>>
       kExpectedChannelTimeOrderedSamples = {{0, 1}, {2, 3}};
-  EXPECT_CALL(*mock_renderer,
-              RenderSamples(
-                  MakeSpanOfConstSpans(kExpectedChannelTimeOrderedSamples), _));
+  EXPECT_CALL(
+      *mock_renderer,
+      RenderSamples(MakeSpanOfConstSpans(kExpectedChannelTimeOrderedSamples)));
   auto mock_renderer_factory = std::make_unique<MockRendererFactory>();
   ASSERT_NE(mock_renderer_factory, nullptr);
   EXPECT_CALL(*mock_renderer_factory,
-              CreateRendererForLayout(_, _, _, _, _, _, _))
+              CreateRendererForLayout(_, _, _, _, _, _, _, _))
       .WillOnce(Return(std::move(mock_renderer)));
   renderer_factory_ = std::move(mock_renderer_factory);
   std::list<ParameterBlockWithData> parameter_blocks;
@@ -449,13 +464,13 @@ TEST_F(FinalizerTest, CreatesWavFileWhenRenderingIsSupported) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
-  auto mock_renderer = std::make_unique<MockRenderer>();
-  EXPECT_CALL(*mock_renderer, RenderSamples(_, _));
+  auto mock_renderer = std::make_unique<MockRenderer>(kStereoLabels, 2);
+  EXPECT_CALL(*mock_renderer, RenderSamples(_));
   auto mock_renderer_factory = std::make_unique<MockRendererFactory>();
   EXPECT_CALL(*mock_renderer_factory,
-              CreateRendererForLayout(_, _, _, _, _, _, _))
+              CreateRendererForLayout(_, _, _, _, _, _, _, _))
       .WillOnce(Return(std::move(mock_renderer)));
   renderer_factory_ = std::move(mock_renderer_factory);
   std::list<ParameterBlockWithData> parameter_blocks;
@@ -470,7 +485,7 @@ TEST_F(FinalizerTest, DoesNotCreateFilesWhenRenderingFactoryIsNullptr) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   const std::filesystem::path output_directory =
       GetAndCreateOutputDirectory("");
   renderer_factory_ = nullptr;
@@ -486,7 +501,7 @@ TEST_F(FinalizerTest, DoesNotCreateFilesWhenRenderingFactoryReturnsNullptr) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   const std::filesystem::path output_directory =
       GetAndCreateOutputDirectory("");
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
@@ -505,7 +520,7 @@ TEST_F(FinalizerTest, UsesCodecConfigBitDepthWhenOverrideIsNotSet) {
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kMono, {0, 1}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   renderer_factory_ = std::make_unique<RendererFactory>();
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   std::list<ParameterBlockWithData> parameter_blocks;
@@ -522,9 +537,10 @@ TEST_F(FinalizerTest, OverridesBitDepthWhenRequested) {
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kMono, {0, 1}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   renderer_factory_ = std::make_unique<RendererFactory>();
-  output_wav_file_bit_depth_override_ = 32;
+  output_audio_format_ =
+      iamf_tools_cli_proto::OUTPUT_FORMAT_WAV_BIT_DEPTH_THIRTY_TWO;
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   std::list<ParameterBlockWithData> parameter_blocks;
   auto finalizer = CreateFinalizerExpectOk();
@@ -542,19 +558,14 @@ TEST_F(FinalizerTest, InvalidWhenFrameIsLargerThanNumSamplesPerFrame) {
       {kMono, std::vector<InternalSampleType>(kNumSamplesPerFrame + 1, 0)}};
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
-  AddLabeledFrame(kAudioElementId, kInvalidLabelToSamplesWithTooManySamples,
-                  kEndTime);
+  AddLabeledFrame(kAudioElementId, kInvalidLabelToSamplesWithTooManySamples);
   renderer_factory_ = std::make_unique<RendererFactory>();
   std::list<ParameterBlockWithData> parameter_blocks;
   auto finalizer = CreateFinalizerExpectOk();
 
-  EXPECT_FALSE(
-      finalizer
-          .PushTemporalUnit(
-              ordered_labeled_frames_[0], kStartTime,
-              ordered_labeled_frames_[0].at(kAudioElementId).end_timestamp,
-              parameter_blocks)
-          .ok());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks),
+              Not(IsOk()));
 }
 
 TEST_F(FinalizerTest, WavFileHasExpectedProperties) {
@@ -562,7 +573,7 @@ TEST_F(FinalizerTest, WavFileHasExpectedProperties) {
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kMono, kFourSamples}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   renderer_factory_ = std::make_unique<RendererFactory>();
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   std::list<ParameterBlockWithData> parameter_blocks;
@@ -586,8 +597,8 @@ TEST_F(FinalizerTest, SamplesAreTrimmedFromWavFile) {
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kMono, kFourSamples}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime,
-                  kNumSamplesToTrimFromStart, kNumSamplesToTrimFromEnd);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples, kNumSamplesToTrimFromStart,
+                  kNumSamplesToTrimFromEnd);
   renderer_factory_ = std::make_unique<RendererFactory>();
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   std::list<ParameterBlockWithData> parameter_blocks;
@@ -609,8 +620,8 @@ TEST_F(FinalizerTest, SupportsFullyTrimmedFrames) {
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kMono, kFourSamples}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime,
-                  kNumSamplesToTrimFromStart, kNoTrimFromEnd);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples, kNumSamplesToTrimFromStart,
+                  kNoTrimFromEnd);
   renderer_factory_ = std::make_unique<RendererFactory>();
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   std::list<ParameterBlockWithData> parameter_blocks;
@@ -690,13 +701,13 @@ TEST_F(FinalizerTest, ForwardsArgumentsToSampleProcessorFactory) {
 TEST_F(FinalizerTest, PushTemporalUnitDelegatesToSampleProcessor) {
   // Post-processing is only possible if rendering is enabled.
   renderer_factory_ = std::make_unique<RendererFactory>();
-  const std::vector<std::vector<int32_t>> kExpectedPassthroughSamples = {
-      {0, std::numeric_limits<int32_t>::max()}};
+  const std::vector<std::vector<InternalSampleType>>
+      kExpectedPassthroughSamples = {{0.0, 1.0}};
   const std::vector<InternalSampleType> kInputSamples = {0, 1.0};
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kMono, {0, 1}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   constexpr auto kNoOutputSamples = 0;
   auto mock_sample_processor = std::make_unique<MockSampleProcessor>(
       codec_configs_.at(kCodecConfigId).GetNumSamplesPerFrame(),
@@ -712,11 +723,9 @@ TEST_F(FinalizerTest, PushTemporalUnitDelegatesToSampleProcessor) {
 
   auto finalizer = CreateFinalizerExpectOk();
 
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/0,
-                                 /*end_timestamp=*/10, parameter_blocks_),
-      IsOk());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks_),
+              IsOk());
 }
 
 TEST_F(FinalizerTest,
@@ -754,13 +763,10 @@ TEST_F(FinalizerTest, ForwardsArgumentsToLoudnessCalculatorFactory) {
       codec_configs_.at(kCodecConfigId).GetNumSamplesPerFrame();
   const int32_t forwarded_sample_rate = static_cast<int32_t>(
       codec_configs_.at(kCodecConfigId).GetOutputSampleRate());
-  const int32_t forwarded_bit_depth_to_measure_loudness = static_cast<int32_t>(
-      codec_configs_.at(kCodecConfigId).GetBitDepthToMeasureLoudness());
-  EXPECT_CALL(
-      *mock_loudness_calculator_factory,
-      CreateLoudnessCalculator(
-          forwarded_layout, forwarded_num_samples_per_frame,
-          forwarded_sample_rate, forwarded_bit_depth_to_measure_loudness));
+  EXPECT_CALL(*mock_loudness_calculator_factory,
+              CreateLoudnessCalculator(forwarded_layout,
+                                       forwarded_num_samples_per_frame,
+                                       forwarded_sample_rate));
   renderer_factory_ = std::make_unique<RendererFactory>();
   loudness_calculator_factory_ = std::move(mock_loudness_calculator_factory);
 
@@ -770,18 +776,20 @@ TEST_F(FinalizerTest, ForwardsArgumentsToLoudnessCalculatorFactory) {
 TEST_F(FinalizerTest, DelegatestoLoudnessCalculator) {
   const LoudnessInfo kMockCalculatedLoudness = kArbitraryLoudnessInfo;
   const LoudnessInfo kMismatchingUserLoudness = kExpectedMinimumLoudnessInfo;
-  const std::vector<std::vector<int32_t>> kExpectedPassthroughSamples = {
-      {0, std::numeric_limits<int32_t>::max()}};
+  const std::vector<std::vector<InternalSampleType>>
+      kExpectedPassthroughSamples = {{0.0, 1.0}};
   const std::vector<InternalSampleType> kInputSamples = {0, 1.0};
   InitPrerequisiteObusForMonoInput(kAudioElementId);
   AddMixPresentationObuForMonoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kMono, {0, 1}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
+
   // We expect arguments to be forwarded from the OBUs to the loudness
   // calculator factory.
   auto mock_loudness_calculator_factory =
       std::make_unique<MockLoudnessCalculatorFactory>();
   auto mock_loudness_calculator = std::make_unique<MockLoudnessCalculator>();
+
   // We expect the loudness calculator to be called with the rendered samples.
   EXPECT_CALL(*mock_loudness_calculator,
               AccumulateLoudnessForSamples(
@@ -790,7 +798,7 @@ TEST_F(FinalizerTest, DelegatestoLoudnessCalculator) {
   ON_CALL(*mock_loudness_calculator, QueryLoudness())
       .WillByDefault(Return(kArbitraryLoudnessInfo));
   EXPECT_CALL(*mock_loudness_calculator_factory,
-              CreateLoudnessCalculator(_, _, _, _))
+              CreateLoudnessCalculator(_, _, _))
       .WillOnce(Return(std::move(mock_loudness_calculator)));
   renderer_factory_ = std::make_unique<RendererFactory>();
   loudness_calculator_factory_ = std::move(mock_loudness_calculator_factory);
@@ -818,7 +826,7 @@ TEST_F(FinalizerTest, ValidatesUserLoudnessWhenRequested) {
   ON_CALL(*mock_loudness_calculator, QueryLoudness())
       .WillByDefault(Return(kMockCalculatedLoudness));
   EXPECT_CALL(*mock_loudness_calculator_factory,
-              CreateLoudnessCalculator(_, _, _, _))
+              CreateLoudnessCalculator(_, _, _))
       .WillOnce(Return(std::move(mock_loudness_calculator)));
 
   // The user provided loudness does not match what the mock "measured".
@@ -830,15 +838,13 @@ TEST_F(FinalizerTest, ValidatesUserLoudnessWhenRequested) {
   std::list<ParameterBlockWithData> parameter_blocks;
   auto finalizer = CreateFinalizerExpectOk();
 
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/0,
-                                 /*end_timestamp=*/10, parameter_blocks),
-      IsOk());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks),
+              IsOk());
 
   EXPECT_THAT(finalizer.FinalizePushingTemporalUnits(), IsOk());
-  EXPECT_FALSE(
-      finalizer.GetFinalizedMixPresentationObus(validate_loudness_).ok());
+  EXPECT_THAT(finalizer.GetFinalizedMixPresentationObus(validate_loudness_),
+              Not(IsOk()));
 }
 
 //============== Various modes fallback to preserving loudness. ==============
@@ -848,13 +854,10 @@ void FinalizeOneFrameAndExpectUserLoudnessIsPreserved(
     const LoudnessInfo& kExpectedLoudness,
     RenderingMixPresentationFinalizer& finalizer) {
   std::list<ParameterBlockWithData> parameter_blocks;
-  InternalTimestamp start_timestamp = 0;
   for (const auto& id_to_labeled_frame : ordered_labeled_frames_) {
     ASSERT_TRUE(id_to_labeled_frame.contains(kAudioElementId));
-    EXPECT_THAT(finalizer.PushTemporalUnit(
-                    id_to_labeled_frame, start_timestamp,
-                    id_to_labeled_frame.at(kAudioElementId).end_timestamp,
-                    parameter_blocks),
+    EXPECT_THAT(finalizer.PushTemporalUnit(id_to_labeled_frame, kStartTime,
+                                           kEndTime, parameter_blocks),
                 IsOk());
   }
   EXPECT_THAT(finalizer.FinalizePushingTemporalUnits(), IsOk());
@@ -938,8 +941,8 @@ TEST_F(FinalizerTest,
        GetFinalizedMixPresentationObusFailsBeforeFinalizePushingTemporalUnits) {
   auto finalizer = CreateFinalizerExpectOk();
 
-  EXPECT_FALSE(
-      finalizer.GetFinalizedMixPresentationObus(kDontValidateLoudness).ok());
+  EXPECT_THAT(finalizer.GetFinalizedMixPresentationObus(kDontValidateLoudness),
+              Not(IsOk()));
 }
 
 TEST_F(FinalizerTest,
@@ -949,30 +952,24 @@ TEST_F(FinalizerTest,
   const LabelSamplesMap kLabelToSamples = {
       {kMono, Int32ToInternalSampleType({100, 900})}};
   const std::vector<std::vector<int32_t>> kExpectedSamples = {{100}, {900}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   auto finalizer = CreateFinalizerExpectOk();
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/0,
-                                 /*end_timestamp=*/10, parameter_blocks_),
-      IsOk());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks_),
+              IsOk());
   EXPECT_THAT(finalizer.FinalizePushingTemporalUnits(), IsOk());
 
   // Any time after `FinalizePushingTemporalUnits()` has been called pushing is
   // not allowed. Even if later functions such as
   // `GetFinalizedMixPresentationObus` are called.
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/10,
-                                 /*end_timestamp=*/20, parameter_blocks_),
-      Not(IsOk()));
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks_),
+              Not(IsOk()));
   EXPECT_THAT(finalizer.GetFinalizedMixPresentationObus(kDontValidateLoudness),
               IsOk());
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/10,
-                                 /*end_timestamp=*/20, parameter_blocks_),
-      Not(IsOk()));
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks_),
+              Not(IsOk()));
 }
 
 TEST_F(
@@ -1036,15 +1033,14 @@ TEST_F(FinalizerTest, PushTemporalUnitSucceedsWithValidInput) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, /*end_timestamp=*/10);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
 
   ASSERT_EQ(ordered_labeled_frames_.size(), 1);
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   renderer_factory_ = std::make_unique<RendererFactory>();
   auto finalizer = CreateFinalizerExpectOk();
-  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                         /*start_timestamp=*/0,
-                                         /*end_timestamp=*/10,
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime,
                                          /*parameter_blocks=*/{}),
               IsOk());
 }
@@ -1053,7 +1049,7 @@ TEST_F(FinalizerTest, FullIterativeRenderingSucceedsWithValidInput) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, /*end_timestamp=*/10);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
 
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   renderer_factory_ = std::make_unique<RendererFactory>();
@@ -1066,7 +1062,7 @@ TEST_F(FinalizerTest, FullIterativeRenderingSucceedsWithValidInput) {
   ON_CALL(*mock_loudness_calculator, QueryLoudness())
       .WillByDefault(Return(kArbitraryLoudnessInfo));
   EXPECT_CALL(*mock_loudness_calculator_factory,
-              CreateLoudnessCalculator(_, _, _, _))
+              CreateLoudnessCalculator(_, _, _))
       .WillOnce(Return(std::move(mock_loudness_calculator)));
   loudness_calculator_factory_ = std::move(mock_loudness_calculator_factory);
   validate_loudness_ = false;
@@ -1083,7 +1079,7 @@ TEST_F(FinalizerTest, InvalidComputedLoudnessFails) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
   const LabelSamplesMap kLabelToSamples = {{kL2, {0}}, {kR2, {2}}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, /*end_timestamp=*/10);
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
 
   ConfigureWavWriterFactoryToProduceFirstSubMixFirstLayout();
   renderer_factory_ = std::make_unique<RendererFactory>();
@@ -1096,22 +1092,21 @@ TEST_F(FinalizerTest, InvalidComputedLoudnessFails) {
   ON_CALL(*mock_loudness_calculator, QueryLoudness())
       .WillByDefault(Return(kArbitraryLoudnessInfo));
   EXPECT_CALL(*mock_loudness_calculator_factory,
-              CreateLoudnessCalculator(_, _, _, _))
+              CreateLoudnessCalculator(_, _, _))
       .WillOnce(Return(std::move(mock_loudness_calculator)));
   loudness_calculator_factory_ = std::move(mock_loudness_calculator_factory);
 
   auto finalizer = CreateFinalizerExpectOk();
-  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                         /*start_timestamp=*/0,
-                                         /*end_timestamp=*/10,
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime,
                                          /*parameter_blocks=*/{}),
               IsOk());
   EXPECT_THAT(finalizer.FinalizePushingTemporalUnits(), IsOk());
   // Do validate that computed loudness matches the user provided loudness -
   // since kArbitraryLoudnessInfo is the `computed` loudness, it won't.
   validate_loudness_ = true;
-  EXPECT_FALSE(
-      finalizer.GetFinalizedMixPresentationObus(validate_loudness_).ok());
+  EXPECT_THAT(finalizer.GetFinalizedMixPresentationObus(validate_loudness_),
+              Not(IsOk()));
 }
 
 // =========== Tests for GetPostProcessedSamplesAsSpan ===========
@@ -1208,12 +1203,13 @@ TEST_F(FinalizerTest,
        GetPostProcessedSamplesAsSpanPrioritizesPostProcessedSamples) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
-  const LabelSamplesMap kLabelToSamples = {
-      {kL2, Int32ToInternalSampleType({0, 1})},
-      {kR2, Int32ToInternalSampleType({2, 3})}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  const LabelSamplesMap kLabelToSamples = {{kL2, {0.0, 0.1}},
+                                           {kR2, {0.2, 0.3}}};
+
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   renderer_factory_ = std::make_unique<RendererFactory>();
-  const std::vector<std::vector<int32_t>> kExpectedSamples = {{1}, {3}};
+  const std::vector<std::vector<InternalSampleType>> kExpectedSamples = {{0.1},
+                                                                         {0.3}};
   // We expect the post-processor to be called with the rendered samples.
   sample_processor_factory_ =
       [](DecodedUleb128 /*mix_presentation_id*/, int /*sub_mix_index*/,
@@ -1225,11 +1221,9 @@ TEST_F(FinalizerTest,
   auto finalizer = CreateFinalizerExpectOk();
 
   // Push a temporal unit.
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/0,
-                                 /*end_timestamp=*/10, parameter_blocks_),
-      IsOk());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks_),
+              IsOk());
 
   // We expect the post-processed samples, i.e. every other tick.
   EXPECT_THAT(finalizer.GetPostProcessedSamplesAsSpan(
@@ -1241,22 +1235,20 @@ TEST_F(FinalizerTest,
        GetPostProcessedSamplesAsSpanReturnsFallsBackToRenderedSamples) {
   InitPrerequisiteObusForStereoInput(kAudioElementId);
   AddMixPresentationObuForStereoOutput(kMixPresentationId);
-  const LabelSamplesMap kLabelToSamples = {
-      {kL2, Int32ToInternalSampleType({0, 1})},
-      {kR2, Int32ToInternalSampleType({2, 3})}};
-  const std::vector<std::vector<int32_t>> kExpectedSamples = {{0, 1}, {2, 3}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  const LabelSamplesMap kLabelToSamples = {{kL2, {0.0, 0.1}},
+                                           {kR2, {0.2, 0.3}}};
+  const std::vector<std::vector<InternalSampleType>> kExpectedSamples = {
+      {0.0, 0.1}, {0.2, 0.3}};
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   renderer_factory_ = std::make_unique<RendererFactory>();
   sample_processor_factory_ =
       RenderingMixPresentationFinalizer::ProduceNoSampleProcessors;
   auto finalizer = CreateFinalizerExpectOk();
 
   // Push a temporal unit.
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/0,
-                                 /*end_timestamp=*/10, parameter_blocks_),
-      IsOk());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks_),
+              IsOk());
 
   // There is no post-processor, but it safely falls back to the pass-through
   // rendered samples.
@@ -1277,19 +1269,17 @@ TEST_F(FinalizerTest,
         return std::make_unique<OneFrameDelayer>(num_samples_per_frame,
                                                  num_channels);
       };
-  const LabelSamplesMap kLabelToSamples = {
-      {kMono, Int32ToInternalSampleType({100, 900})}};
-  const std::vector<std::vector<int32_t>> kExpectedSamples = {{100, 900}};
-  const std::vector<std::vector<int32_t>> kEmptySamples = {{}};
-  AddLabeledFrame(kAudioElementId, kLabelToSamples, kEndTime);
+  const LabelSamplesMap kLabelToSamples = {{kMono, {0.1, 0.9}}};
+  const std::vector<std::vector<InternalSampleType>> kExpectedSamples = {
+      {0.1, 0.9}};
+  const std::vector<std::vector<InternalSampleType>> kEmptySamples = {{}};
+  AddLabeledFrame(kAudioElementId, kLabelToSamples);
   auto finalizer = CreateFinalizerExpectOk();
 
   // The post-processor has delay. So samples are not available immediately.
-  EXPECT_THAT(
-      finalizer.PushTemporalUnit(ordered_labeled_frames_[0],
-                                 /*start_timestamp=*/0,
-                                 /*end_timestamp=*/10, parameter_blocks_),
-      IsOk());
+  EXPECT_THAT(finalizer.PushTemporalUnit(ordered_labeled_frames_[0], kStartTime,
+                                         kEndTime, parameter_blocks_),
+              IsOk());
   EXPECT_THAT(finalizer.GetPostProcessedSamplesAsSpan(
                   kMixPresentationId, kFirstSubmixIndex, kFirstLayoutIndex),
               IsOkAndHolds(MakeSpanOfConstSpans(kEmptySamples)));

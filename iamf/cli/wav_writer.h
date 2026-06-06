@@ -18,11 +18,13 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "absl/functional/any_invocable.h"
 #include "absl/status/status.h"
 #include "absl/types/span.h"
 #include "iamf/cli/sample_processor_base.h"
+#include "iamf/obu/types.h"
 
 namespace iamf_tools {
 
@@ -101,8 +103,9 @@ class WavWriter : public SampleProcessorBase {
    * \param channel_time_samples Samples to push arranged in (channel, time).
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
-  absl::Status PushFrameDerived(absl::Span<const absl::Span<const int32_t>>
-                                    channel_time_samples) override;
+  absl::Status PushFrameDerived(
+      absl::Span<const absl::Span<const InternalSampleType>>
+          channel_time_samples) override;
 
   /*!\brief Signals that no more samples will be pushed.
    *
@@ -119,6 +122,9 @@ class WavWriter : public SampleProcessorBase {
   FILE* file_;
   const std::string filename_to_remove_;
   WavHeaderWriter wav_header_writer_;
+  // Reusable buffer for writing PCM samples, sized to hold a full frame of data
+  // based on `SampleProcessorBase::num_samples_per_frame_`.
+  std::vector<uint8_t> reusable_pcm_buffer_;
 };
 }  // namespace iamf_tools
 

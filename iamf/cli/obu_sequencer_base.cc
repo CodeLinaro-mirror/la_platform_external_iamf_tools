@@ -19,16 +19,14 @@
 #include <utility>
 #include <vector>
 
-#include "absl/container/btree_map.h"
-#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/log/check.h"
-#include "absl/log/log.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/types/span.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/cli_util.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/profile_filter.h"
 #include "iamf/cli/temporal_unit_view.h"
@@ -40,6 +38,7 @@
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/ia_sequence_header.h"
+#include "iamf/obu/metadata_obu.h"
 #include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/parameter_block.h"
@@ -55,14 +54,6 @@ using absl::MakeConstSpan;
 // Write buffer. Let's start with 64 KB. The buffer will resize for larger
 // OBUs if needed.
 constexpr int64_t kBufferStartSize = 65536;
-
-/*!\brief Map of start timestamp -> OBUs in that temporal unit.
- *
- * Map of temporal unit start time -> OBUs that overlap this temporal unit.
- * Using absl::btree_map for convenience as this allows iterating by
- * timestamp (which is the key).
- */
-typedef absl::btree_map<InternalTimestamp, TemporalUnitView> TemporalUnitMap;
 
 /*!\brief Helper class to abort an `ObuSequencerBase` on destruction.
  *
@@ -101,9 +92,9 @@ class AbortOnDestruct {
 };
 
 template <typename KeyValueMap, typename KeyComparator>
-std::vector<uint32_t> SortedKeys(const KeyValueMap& map,
-                                 const KeyComparator& comparator) {
-  std::vector<uint32_t> keys;
+std::vector<typename KeyValueMap::key_type> SortedKeys(
+    const KeyValueMap& map, const KeyComparator& comparator) {
+  std::vector<typename KeyValueMap::key_type> keys;
   keys.reserve(map.size());
   for (const auto& [key, value] : map) {
     keys.push_back(key);
@@ -126,30 +117,10 @@ constexpr uint32_t kFallbackNumChannels = 2;
 // Fallback first PTS when there are no audio frames.
 constexpr int64_t kFallbackFirstPts = 0;
 
-// Gets the sum of the number of channels for the given audio elements. Or falls
-// back to a default value if there are no audio elements.
-int32_t GetNumberOfChannels(
-    const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements) {
-  if (audio_elements.empty()) {
-    // The muxer fails if we return the true value (0 channels).
-    return kFallbackNumChannels;
-  }
-
-  int32_t num_channels = 0;
-  for (const auto& [audio_element_id, audio_element] : audio_elements) {
-    // Add the number of channels for every substream in every audio element.
-    for (const auto& [substream_id, labels] :
-         audio_element.substream_id_to_labels) {
-      num_channels += static_cast<int32_t>(labels.size());
-    }
-  }
-  return num_channels;
-}
-
 // Gets the common sample rate and bit depth for the given codec config OBUs. Or
 // falls back to default values if there are no codec configs.
 absl::Status GetCommonSampleRateAndBitDepth(
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
     uint32_t& common_sample_rate, uint8_t& common_bit_depth,
     bool& requires_resampling) {
   if (codec_config_obus.empty()) {
@@ -186,7 +157,7 @@ absl::Status WriteObusWithHook(
 }
 
 absl::Status FillDescriptorStatistics(
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
     auto& descriptor_statistics) {
   descriptor_statistics.common_samples_per_frame = kFallbackSamplesPerFrame;
   descriptor_statistics.common_sample_rate = kFallbackSampleRate;
@@ -209,54 +180,6 @@ absl::Status FillDescriptorStatistics(
   // final) have the same duration in the future.
   return GetCommonSamplesPerFrame(
       codec_config_obus, descriptor_statistics.common_samples_per_frame);
-}
-
-[[deprecated("Remove this, and related types when `PickAndPlace` is removed.")]]
-absl::Status GenerateTemporalUnitMap(
-    const std::list<AudioFrameWithData>& audio_frames,
-    const std::list<ParameterBlockWithData>& parameter_blocks,
-    const std::list<ArbitraryObu>& arbitrary_obus,
-    TemporalUnitMap& temporal_unit_map) {
-  // Initially, guess the temporal units by the start time. Deeper validation
-  // and sanitization occurs when creating the TemporalUnitView.
-  struct UnsanitizedTemporalUnit {
-    std::vector<const ParameterBlockWithData*> parameter_blocks;
-    std::vector<const AudioFrameWithData*> audio_frames;
-    std::vector<const ArbitraryObu*> arbitrary_obus;
-  };
-  typedef absl::flat_hash_map<InternalTimestamp, UnsanitizedTemporalUnit>
-      UnsanitizedTemporalUnitMap;
-  UnsanitizedTemporalUnitMap unsanitized_temporal_unit_map;
-
-  for (const auto& parameter_block : parameter_blocks) {
-    unsanitized_temporal_unit_map[parameter_block.start_timestamp]
-        .parameter_blocks.push_back(&parameter_block);
-  }
-  for (auto& audio_frame : audio_frames) {
-    unsanitized_temporal_unit_map[audio_frame.start_timestamp]
-        .audio_frames.push_back(&audio_frame);
-  }
-  for (const auto& arbitrary_obu : arbitrary_obus) {
-    if (arbitrary_obu.insertion_tick_ == std::nullopt) {
-      continue;
-    }
-    unsanitized_temporal_unit_map[*arbitrary_obu.insertion_tick_]
-        .arbitrary_obus.push_back(&arbitrary_obu);
-  }
-  // Sanitize and build a map on the sanitized temporal units.
-  for (const auto& [timestamp, unsanitized_temporal_unit] :
-       unsanitized_temporal_unit_map) {
-    auto temporal_unit_view = TemporalUnitView::CreateFromPointers(
-        unsanitized_temporal_unit.parameter_blocks,
-        unsanitized_temporal_unit.audio_frames,
-        unsanitized_temporal_unit.arbitrary_obus);
-    if (!temporal_unit_view.ok()) {
-      return temporal_unit_view.status();
-    }
-    temporal_unit_map.emplace(timestamp, *std::move(temporal_unit_view));
-  }
-
-  return absl::OkStatus();
 }
 
 absl::Status WriteTemporalUnit(bool include_temporal_delimiters,
@@ -287,8 +210,8 @@ absl::Status WriteTemporalUnit(bool include_temporal_delimiters,
   // Write Audio Frame OBUs.
   for (const auto& audio_frame : temporal_unit.audio_frames_) {
     RETURN_IF_NOT_OK(audio_frame->obu.ValidateAndWriteObu(wb));
-    LOG_FIRST_N(INFO, 10) << "wb.bit_offset= " << wb.bit_offset()
-                          << " after Audio Frame";
+    ABSL_LOG_FIRST_N(INFO, 10)
+        << "wb.bit_offset= " << wb.bit_offset() << " after Audio Frame";
   }
 
   RETURN_IF_NOT_OK(
@@ -319,25 +242,33 @@ absl::Status WriteTemporalUnit(bool include_temporal_delimiters,
 // hook.
 absl::Status WriteDescriptorObus(
     const IASequenceHeaderObu& ia_sequence_header_obu,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    const std::list<MixPresentationObu>& mix_presentation_obus,
+    const std::list<MetadataObu>& metadata_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
+    const DescriptorObus::AudioElementsById& audio_elements,
+    const DescriptorObus::MixPresentationObus& mix_presentation_obus,
     const std::list<ArbitraryObu>& arbitrary_obus, WriteBitBuffer& wb) {
   // Write IA Sequence Header OBU.
   RETURN_IF_NOT_OK(ia_sequence_header_obu.ValidateAndWriteObu(wb));
-  LOG(INFO) << "wb.bit_offset= " << wb.bit_offset()
-            << " after IA Sequence Header";
+  ABSL_LOG(INFO) << "wb.bit_offset= " << wb.bit_offset()
+                 << " after IA Sequence Header";
 
   RETURN_IF_NOT_OK(ArbitraryObu::WriteObusWithHook(
       ArbitraryObu::kInsertionHookAfterIaSequenceHeader, arbitrary_obus, wb));
 
+  // Write Metadata OBUs.
+  for (const auto& metadata_obu : metadata_obus) {
+    RETURN_IF_NOT_OK(metadata_obu.ValidateAndWriteObu(wb));
+    ABSL_LOG(INFO) << "wb.bit_offset= " << wb.bit_offset() << " after Metadata";
+  }
+
   // Write Codec Config OBUs in ascending order of Codec Config IDs.
   // TODO(b/332956880): Support customizing the ordering.
-  const std::vector<uint32_t> codec_config_ids =
-      SortedKeys(codec_config_obus, std::less<uint32_t>());
+  const std::vector<DecodedUleb128> codec_config_ids =
+      SortedKeys(codec_config_obus, std::less<DecodedUleb128>());
   for (const auto id : codec_config_ids) {
     RETURN_IF_NOT_OK(codec_config_obus.at(id).ValidateAndWriteObu(wb));
-    LOG(INFO) << "wb.bit_offset= " << wb.bit_offset() << " after Codec Config";
+    ABSL_LOG(INFO) << "wb.bit_offset= " << wb.bit_offset()
+                   << " after Codec Config";
   }
 
   RETURN_IF_NOT_OK(ArbitraryObu::WriteObusWithHook(
@@ -345,11 +276,12 @@ absl::Status WriteDescriptorObus(
 
   // Write Audio Element OBUs in ascending order of Audio Element IDs.
   // TODO(b/332956880): Support customizing the ordering.
-  const std::vector<uint32_t> audio_element_ids =
-      SortedKeys(audio_elements, std::less<uint32_t>());
+  const std::vector<DecodedUleb128> audio_element_ids =
+      SortedKeys(audio_elements, std::less<DecodedUleb128>());
   for (const auto id : audio_element_ids) {
     RETURN_IF_NOT_OK(audio_elements.at(id).obu.ValidateAndWriteObu(wb));
-    LOG(INFO) << "wb.bit_offset= " << wb.bit_offset() << " after Audio Element";
+    ABSL_LOG(INFO) << "wb.bit_offset= " << wb.bit_offset()
+                   << " after Audio Element";
   }
 
   RETURN_IF_NOT_OK(ArbitraryObu::WriteObusWithHook(
@@ -369,8 +301,8 @@ absl::Status WriteDescriptorObus(
         audio_elements, mix_presentation_obu, profile_version));
 
     RETURN_IF_NOT_OK(mix_presentation_obu.ValidateAndWriteObu(wb));
-    LOG(INFO) << "wb.bit_offset= " << wb.bit_offset()
-              << " after Mix Presentation";
+    ABSL_LOG(INFO) << "wb.bit_offset= " << wb.bit_offset()
+                   << " after Mix Presentation";
   }
   RETURN_IF_NOT_OK(ArbitraryObu::WriteObusWithHook(
       ArbitraryObu::kInsertionHookAfterMixPresentations, arbitrary_obus, wb));
@@ -395,21 +327,23 @@ ObuSequencerBase::~ObuSequencerBase() {
       return;
     case kPushDescriptorObusCalled:
     case kPushSerializedDescriptorsCalled:
-      LOG(ERROR) << "OBUs have been pushed, but `ObuSequencerBase` is being "
-                    "destroyed without calling `Close` or `Abort`.";
+      ABSL_LOG(ERROR)
+          << "OBUs have been pushed, but `ObuSequencerBase` is being "
+             "destroyed without calling `Close` or `Abort`.";
       return;
     case kClosed:
       return;
   }
   // The above switch is exhaustive.
-  LOG(FATAL) << "Unexpected state: " << static_cast<int>(state_);
+  ABSL_LOG(FATAL) << "Unexpected state: " << static_cast<int>(state_);
 };
 
 absl::Status ObuSequencerBase::PushDescriptorObus(
     const IASequenceHeaderObu& ia_sequence_header_obu,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    const std::list<MixPresentationObu>& mix_presentation_obus,
+    const std::list<MetadataObu>& metadata_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
+    const DescriptorObus::AudioElementsById& audio_elements,
+    const DescriptorObus::MixPresentationObus& mix_presentation_obus,
     const std::list<ArbitraryObu>& arbitrary_obus) {
   // Many failure points should call `Abort`. We want to avoid leaving
   // sequencers open if they may have invalid or corrupted IAMF data.
@@ -433,7 +367,7 @@ absl::Status ObuSequencerBase::PushDescriptorObus(
       ArbitraryObu::kInsertionHookBeforeDescriptors, arbitrary_obus, wb_));
   // Write out the descriptor OBUs.
   RETURN_IF_NOT_OK(WriteDescriptorObus(
-      ia_sequence_header_obu, codec_config_obus, audio_elements,
+      ia_sequence_header_obu, metadata_obus, codec_config_obus, audio_elements,
       mix_presentation_obus, arbitrary_obus, wb_));
   RETURN_IF_NOT_OK(ArbitraryObu::WriteObusWithHook(
       ArbitraryObu::kInsertionHookAfterDescriptors, arbitrary_obus, wb_));
@@ -490,11 +424,19 @@ absl::Status ObuSequencerBase::PushTemporalUnit(
   cumulative_num_samples_for_logging_ += num_samples;
   num_temporal_units_for_logging_++;
 
+  // TODO(b/476091301): Check if this is a key frame based on parameter blocks.
+  const bool is_key_frame =
+      std::any_of(temporal_unit.arbitrary_obus_.begin(),
+                  temporal_unit.arbitrary_obus_.end(),
+                  [](const ArbitraryObu* arbitrary_obu) {
+                    return arbitrary_obu->header_.GetIsKeyFrame();
+                  });
+
   if (!descriptor_statistics_->first_untrimmed_timestamp.has_value()) {
     // Treat the initial temporal units as a special case, this helps gather
     // statistics about the first untrimmed sample.
     RETURN_IF_NOT_OK(HandleInitialTemporalUnits(
-        temporal_unit, absl::MakeConstSpan(wb_.bit_buffer())));
+        temporal_unit, absl::MakeConstSpan(wb_.bit_buffer()), is_key_frame));
 
   } else if (temporal_unit.num_samples_to_trim_at_start_ > 0) {
     return absl::InvalidArgumentError(
@@ -503,40 +445,21 @@ absl::Status ObuSequencerBase::PushTemporalUnit(
   } else [[likely]] {
     // This is by far the most common case, after we have seen the first real
     // frame of audio, we can handle this simply.
-    RETURN_IF_NOT_OK(PushSerializedTemporalUnit(
-        start_timestamp, num_samples, absl::MakeConstSpan(wb_.bit_buffer())));
+    RETURN_IF_NOT_OK(
+        PushSerializedTemporalUnit(start_timestamp, num_samples, is_key_frame,
+                                   absl::MakeConstSpan(wb_.bit_buffer())));
   }
 
   abort_on_destruct.CancelAbort();
   return absl::OkStatus();
 }
 
-absl::Status ObuSequencerBase::PickAndPlace(
-    const IASequenceHeaderObu& ia_sequence_header_obu,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    const std::list<MixPresentationObu>& mix_presentation_obus,
-    const std::list<AudioFrameWithData>& audio_frames,
-    const std::list<ParameterBlockWithData>& parameter_blocks,
-    const std::list<ArbitraryObu>& arbitrary_obus) {
-  RETURN_IF_NOT_OK(PushDescriptorObus(ia_sequence_header_obu, codec_config_obus,
-                                      audio_elements, mix_presentation_obus,
-                                      arbitrary_obus));
-
-  TemporalUnitMap temporal_unit_map;
-  RETURN_IF_NOT_OK(GenerateTemporalUnitMap(audio_frames, parameter_blocks,
-                                           arbitrary_obus, temporal_unit_map));
-  for (const auto& [timestamp, temporal_unit] : temporal_unit_map) {
-    RETURN_IF_NOT_OK(PushTemporalUnit(temporal_unit));
-  }
-  return Close();
-}
-
 absl::Status ObuSequencerBase::UpdateDescriptorObusAndClose(
     const IASequenceHeaderObu& ia_sequence_header_obu,
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    const std::list<MixPresentationObu>& mix_presentation_obus,
+    const std::list<MetadataObu>& metadata_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
+    const DescriptorObus::AudioElementsById& audio_elements,
+    const DescriptorObus::MixPresentationObus& mix_presentation_obus,
     const std::list<ArbitraryObu>& arbitrary_obus) {
   // Many failure points should call `Abort`. We want to avoid leaving
   // sequencers open if they may have invalid or corrupted IAMF data.
@@ -560,7 +483,7 @@ absl::Status ObuSequencerBase::UpdateDescriptorObusAndClose(
       ArbitraryObu::kInsertionHookBeforeDescriptors, arbitrary_obus, wb_));
   // Write out the descriptor OBUs.
   RETURN_IF_NOT_OK(WriteDescriptorObus(
-      ia_sequence_header_obu, codec_config_obus, audio_elements,
+      ia_sequence_header_obu, metadata_obus, codec_config_obus, audio_elements,
       mix_presentation_obus, arbitrary_obus, wb_));
   RETURN_IF_NOT_OK(ArbitraryObu::WriteObusWithHook(
       ArbitraryObu::kInsertionHookAfterDescriptors, arbitrary_obus, wb_));
@@ -642,7 +565,7 @@ void ObuSequencerBase::Abort() {
 
 absl::Status ObuSequencerBase::HandleInitialTemporalUnits(
     const TemporalUnitView& temporal_unit,
-    absl::Span<const uint8_t> serialized_temporal_unit) {
+    absl::Span<const uint8_t> serialized_temporal_unit, bool is_key_frame) {
   const bool found_first_untrimmed_sample =
       temporal_unit.num_untrimmed_samples_ != 0;
   if (found_first_untrimmed_sample) {
@@ -657,7 +580,7 @@ absl::Status ObuSequencerBase::HandleInitialTemporalUnits(
   if (!delay_descriptors_until_first_untrimmed_sample_) {
     return PushSerializedTemporalUnit(temporal_unit.start_timestamp_,
                                       temporal_unit.num_untrimmed_samples_,
-                                      serialized_temporal_unit);
+                                      is_key_frame, serialized_temporal_unit);
   }
 
   if (!found_first_untrimmed_sample) {
@@ -665,6 +588,7 @@ absl::Status ObuSequencerBase::HandleInitialTemporalUnits(
     delayed_temporal_units_.push_back(SerializedTemporalUnit{
         .start_timestamp = temporal_unit.start_timestamp_,
         .num_untrimmed_samples = temporal_unit.num_untrimmed_samples_,
+        .is_key_frame = is_key_frame,
         .data = std::vector<uint8_t>(serialized_temporal_unit.begin(),
                                      serialized_temporal_unit.end())});
     return absl::OkStatus();
@@ -685,13 +609,14 @@ absl::Status ObuSequencerBase::HandleInitialTemporalUnits(
     RETURN_IF_NOT_OK(PushSerializedTemporalUnit(
         delayed_temporal_unit.start_timestamp,
         delayed_temporal_unit.num_untrimmed_samples,
+        delayed_temporal_unit.is_key_frame,
         absl::MakeConstSpan(delayed_temporal_unit.data)));
   }
   delayed_temporal_units_.clear();
   // Then finally, flush the current temporal unit.
   return PushSerializedTemporalUnit(temporal_unit.start_timestamp_,
                                     temporal_unit.num_untrimmed_samples_,
-                                    serialized_temporal_unit);
+                                    is_key_frame, serialized_temporal_unit);
 }
 
 }  // namespace iamf_tools

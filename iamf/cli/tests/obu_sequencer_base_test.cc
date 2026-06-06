@@ -9,7 +9,6 @@
  * Open Media Patent License 1.0 was not distributed with this source code
  * in the PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
-#include "iamf/cli/obu_sequencer_base.h"
 
 #include <cstdint>
 #include <list>
@@ -26,6 +25,7 @@
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/temporal_unit_view.h"
 #include "iamf/cli/tests/cli_test_utils.h"
@@ -35,11 +35,12 @@
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
 #include "iamf/obu/ia_sequence_header.h"
-#include "iamf/obu/mix_presentation.h"
+#include "iamf/obu/metadata_obu.h"
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/temporal_delimiter.h"
 #include "iamf/obu/types.h"
@@ -50,9 +51,13 @@ namespace {
 using ::absl_testing::IsOk;
 using ::testing::_;
 using ::testing::Not;
+using ::testing::NotNull;
 using ::testing::Return;
 
 using absl::MakeConstSpan;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
 
 constexpr DecodedUleb128 kCodecConfigId = 1;
 constexpr uint32_t kNumSamplesPerFrame = 8;
@@ -82,9 +87,8 @@ constexpr absl::Span<ParameterBlockWithData> kNoParameterBlocks = {};
 constexpr absl::Span<ArbitraryObu> kNoArbitraryObus = {};
 
 void InitializeDescriptorObusForOneMonoAmbisonicsAudioElement(
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    std::list<MixPresentationObu>& mix_presentation_obus) {
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements,
+    MixPresentationObus& mix_presentation_obus) {
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
@@ -99,7 +103,7 @@ void InitializeDescriptorObusForOneMonoAmbisonicsAudioElement(
 void AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
     uint32_t audio_element_id, uint32_t substream_id,
     InternalTimestamp start_timestamp, InternalTimestamp end_timestamp,
-    const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
+    const AudioElementsById& audio_elements,
     std::list<AudioFrameWithData>& audio_frames) {
   ASSERT_TRUE(audio_elements.contains(audio_element_id));
 
@@ -107,15 +111,14 @@ void AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
       .obu = AudioFrameObu(ObuHeader(), substream_id, {}),
       .start_timestamp = start_timestamp,
       .end_timestamp = end_timestamp,
-      .pcm_samples = kOriginalSamplesAreIrrelevant,
+      .encoded_samples = kOriginalSamplesAreIrrelevant,
       .down_mixing_params = {.in_bitstream = false},
       .audio_element_with_data = &audio_elements.at(audio_element_id)});
 }
 
-void InitializeOneFrameIaSequence(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    std::list<AudioFrameWithData>& audio_frames) {
+void InitializeOneFrameIaSequence(CodecConfigsById& codec_config_obus,
+                                  AudioElementsById& audio_elements,
+                                  std::list<AudioFrameWithData>& audio_frames) {
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
@@ -127,9 +130,8 @@ void InitializeOneFrameIaSequence(
 }
 
 void InitializeOneFrameIaSequenceWithMixPresentation(
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    std::list<MixPresentationObu>& mix_presentation_obus,
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements,
+    MixPresentationObus& mix_presentation_obus,
     std::list<AudioFrameWithData>& audio_frames) {
   InitializeDescriptorObusForOneMonoAmbisonicsAudioElement(
       codec_config_obus, audio_elements, mix_presentation_obus);
@@ -143,15 +145,14 @@ void InitializeOneParameterBlockAndOneAudioFrame(
     DemixingParamDefinition& param_definition,
     std::list<ParameterBlockWithData>& parameter_blocks,
     std::list<AudioFrameWithData>& audio_frames,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements) {
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements) {
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   auto data = std::make_unique<DemixingInfoParameterData>();
   data->dmixp_mode = DemixingInfoParameterData::kDMixPMode1;
   data->reserved = 0;
-  auto parameter_block = std::make_unique<ParameterBlockObu>(
-      ObuHeader(), param_definition.parameter_id_, param_definition);
-  ASSERT_THAT(parameter_block->InitializeSubblocks(), IsOk());
+  auto parameter_block =
+      ParameterBlockObu::CreateMode0(ObuHeader(), param_definition);
+  ASSERT_THAT(parameter_block, NotNull());
   parameter_block->subblocks_[0].param_data = std::move(data);
   parameter_blocks.emplace_back(ParameterBlockWithData{
       .obu = std::move(parameter_block),
@@ -160,9 +161,8 @@ void InitializeOneParameterBlockAndOneAudioFrame(
   });
 }
 void InitializeDescriptorObusForTwoMonoAmbisonicsAudioElement(
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    std::list<MixPresentationObu>& mix_presentation_obus) {
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements,
+    MixPresentationObus& mix_presentation_obus) {
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
@@ -182,7 +182,8 @@ DemixingParamDefinition CreateDemixingParamDefinition(
   DemixingParamDefinition demixing_param_definition;
   demixing_param_definition.parameter_id_ = parameter_id;
   demixing_param_definition.parameter_rate_ = 48000;
-  demixing_param_definition.param_definition_mode_ = 0;
+  demixing_param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParamDefinition;
   demixing_param_definition.duration_ = 8;
   demixing_param_definition.constant_subblock_duration_ = 8;
   demixing_param_definition.reserved_ = 10;
@@ -198,21 +199,22 @@ void ExpectPushedTemporalUnitMatchesExpectedSequence(
       SerializeObusExpectOk(expected_sequence);
   EXPECT_CALL(mock_obu_sequencer,
               PushSerializedTemporalUnit(
-                  _, _, MakeConstSpan(expected_serialized_temporal_unit)));
+                  _, _, _, MakeConstSpan(expected_serialized_temporal_unit)));
 
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(temporal_unit), IsOk());
 }
 
 TEST(PushTemporalUnit, SerializesArbitraryObuBeforeParameterBlocksAtTime) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<ParameterBlockWithData> parameter_blocks;
   std::list<AudioFrameWithData> audio_frames;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   DemixingParamDefinition param_definition =
       CreateDemixingParamDefinition(kFirstDemixingParameterId);
   InitializeOneParameterBlockAndOneAudioFrame(
@@ -221,10 +223,11 @@ TEST(PushTemporalUnit, SerializesArbitraryObuBeforeParameterBlocksAtTime) {
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  kNoMixPresentationObus, kNoDescriptorArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          kNoMixPresentationObus, kNoDescriptorArbitraryObus),
+      IsOk());
 
   // Create a temporal unit with an arbitrary OBU before the parameter blocks.
   const std::list<ArbitraryObu> kArbitraryObuBeforeParameterBlocks(
@@ -245,14 +248,15 @@ TEST(PushTemporalUnit, SerializesArbitraryObuBeforeParameterBlocksAtTime) {
 
 TEST(PushTemporalUnit, SerializesArbitraryObuAfterParameterBlocksAtTime) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<ParameterBlockWithData> parameter_blocks;
   std::list<AudioFrameWithData> audio_frames;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   DemixingParamDefinition param_definition =
       CreateDemixingParamDefinition(kFirstDemixingParameterId);
   InitializeOneParameterBlockAndOneAudioFrame(
@@ -261,10 +265,11 @@ TEST(PushTemporalUnit, SerializesArbitraryObuAfterParameterBlocksAtTime) {
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  kNoMixPresentationObus, kNoDescriptorArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          kNoMixPresentationObus, kNoDescriptorArbitraryObus),
+      IsOk());
 
   // Create a temporal unit with an arbitrary OBU after the parameter blocks.
   const std::list<ArbitraryObu> kArbitraryObuAfterParameterBlocks(
@@ -284,14 +289,15 @@ TEST(PushTemporalUnit, SerializesArbitraryObuAfterParameterBlocksAtTime) {
 
 TEST(PushTemporalUnit, SerializesArbitraryObuAfterAudioFramesAtTime) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<ParameterBlockWithData> parameter_blocks;
   std::list<AudioFrameWithData> audio_frames;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   DemixingParamDefinition param_definition =
       CreateDemixingParamDefinition(kFirstDemixingParameterId);
   InitializeOneParameterBlockAndOneAudioFrame(
@@ -300,10 +306,11 @@ TEST(PushTemporalUnit, SerializesArbitraryObuAfterAudioFramesAtTime) {
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  kNoMixPresentationObus, kNoDescriptorArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          kNoMixPresentationObus, kNoDescriptorArbitraryObus),
+      IsOk());
 
   // Create a temporal unit with an arbitrary OBU after the audio frames.
   const std::list<ArbitraryObu> kArbitraryObuAfterAudioFrames({ArbitraryObu(
@@ -322,21 +329,23 @@ TEST(PushTemporalUnit, SerializesArbitraryObuAfterAudioFramesAtTime) {
 
 TEST(PushTemporalUnit, PassesZeroSamplesForFullyTrimmedAudioFrame) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<AudioFrameWithData> audio_frames;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  kNoMixPresentationObus, kNoDescriptorArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          kNoMixPresentationObus, kNoDescriptorArbitraryObus),
+      IsOk());
 
   // Make a temporal unit with an audio frame that is fully trimmed.
   audio_frames.front().obu.header_.num_samples_to_trim_at_end = 0;
@@ -347,27 +356,29 @@ TEST(PushTemporalUnit, PassesZeroSamplesForFullyTrimmedAudioFrame) {
   ASSERT_THAT(temporal_unit, IsOk());
 
   EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedTemporalUnit(_, kNumUntrimmedSamples, _));
+              PushSerializedTemporalUnit(_, kNumUntrimmedSamples, _, _));
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*temporal_unit), IsOk());
 }
 
 TEST(PushTemporalUnit, PAssesNumberOfUntrimmedSamplesToNumSamples) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<AudioFrameWithData> audio_frames;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  kNoMixPresentationObus, kNoDescriptorArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          kNoMixPresentationObus, kNoDescriptorArbitraryObus),
+      IsOk());
 
   // Make a temporal unit with an audio frame that is fully trimmed.
   audio_frames.front().obu.header_.num_samples_to_trim_at_end = 2;
@@ -378,20 +389,22 @@ TEST(PushTemporalUnit, PAssesNumberOfUntrimmedSamplesToNumSamples) {
   ASSERT_THAT(temporal_unit, IsOk());
 
   EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedTemporalUnit(_, kNumUntrimmedSamples, _));
+              PushSerializedTemporalUnit(_, kNumUntrimmedSamples, _, _));
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*temporal_unit), IsOk());
 }
 
 TEST(WriteTemporalUnit, WritesTemporalDelimiterObuWhenEnabled) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<ParameterBlockWithData> parameter_blocks;
   std::list<AudioFrameWithData> audio_frames;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
+
   DemixingParamDefinition param_definition =
       CreateDemixingParamDefinition(kFirstDemixingParameterId);
   InitializeOneParameterBlockAndOneAudioFrame(
@@ -401,10 +414,11 @@ TEST(WriteTemporalUnit, WritesTemporalDelimiterObuWhenEnabled) {
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  kNoMixPresentationObus, kNoDescriptorArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          kNoMixPresentationObus, kNoDescriptorArbitraryObus),
+      IsOk());
 
   const auto temporal_unit = TemporalUnitView::Create(
       parameter_blocks, audio_frames, kNoArbitraryObus);
@@ -420,14 +434,15 @@ TEST(WriteTemporalUnit, WritesTemporalDelimiterObuWhenEnabled) {
 
 TEST(WriteTemporalUnit, OmitsTemporalDelimiterObuWhenDisabled) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   std::list<ParameterBlockWithData> parameter_blocks;
   std::list<AudioFrameWithData> audio_frames;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   DemixingParamDefinition param_definition =
       CreateDemixingParamDefinition(kFirstDemixingParameterId);
   InitializeOneParameterBlockAndOneAudioFrame(
@@ -437,10 +452,11 @@ TEST(WriteTemporalUnit, OmitsTemporalDelimiterObuWhenDisabled) {
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  kNoMixPresentationObus, kNoDescriptorArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          kNoMixPresentationObus, kNoDescriptorArbitraryObus),
+      IsOk());
 
   const auto temporal_unit = TemporalUnitView::Create(
       parameter_blocks, audio_frames, kNoArbitraryObus);
@@ -455,7 +471,7 @@ TEST(WriteTemporalUnit, OmitsTemporalDelimiterObuWhenDisabled) {
 class ObuSequencerTest : public ::testing::Test {
  public:
   void InitializeDescriptorObus() {
-    ia_sequence_header_obu_.emplace(ObuHeader(), IASequenceHeaderObu::kIaCode,
+    ia_sequence_header_obu_.emplace(ObuHeader(),
                                     ProfileVersion::kIamfSimpleProfile,
                                     ProfileVersion::kIamfSimpleProfile);
     AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
@@ -475,7 +491,7 @@ class ObuSequencerTest : public ::testing::Test {
   }
 
   void InitObusForOneFrameIaSequence() {
-    ia_sequence_header_obu_.emplace(ObuHeader(), IASequenceHeaderObu::kIaCode,
+    ia_sequence_header_obu_.emplace(ObuHeader(),
                                     ProfileVersion::kIamfSimpleProfile,
                                     ProfileVersion::kIamfSimpleProfile);
     param_definition_ =
@@ -506,17 +522,19 @@ class ObuSequencerTest : public ::testing::Test {
         PushSerializedDescriptorObus(
             _, _, _, _, _, absl::MakeConstSpan(expected_wb.bit_buffer())));
 
-    EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                    ia_sequence_header_obu_.value(), codec_config_obus_,
-                    audio_elements_, mix_presentation_obus_, arbitrary_obus_),
-                IsOk());
+    EXPECT_THAT(
+        mock_obu_sequencer.PushDescriptorObus(
+            ia_sequence_header_obu_.value(), metadata_obus_, codec_config_obus_,
+            audio_elements_, mix_presentation_obus_, arbitrary_obus_),
+        IsOk());
   }
 
  protected:
   std::optional<IASequenceHeaderObu> ia_sequence_header_obu_;
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus_;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements_;
-  std::list<MixPresentationObu> mix_presentation_obus_;
+  std::list<MetadataObu> metadata_obus_;
+  CodecConfigsById codec_config_obus_;
+  AudioElementsById audio_elements_;
+  MixPresentationObus mix_presentation_obus_;
 
   DemixingParamDefinition param_definition_;
   std::list<ParameterBlockWithData> parameter_blocks_;
@@ -631,13 +649,40 @@ TEST_F(ObuSequencerTest,
   ValidatePushDescriptorObus(expected_sequence);
 }
 
-TEST_F(ObuSequencerTest, CodecConfigAreAscendingOrderByDefault) {
+TEST_F(ObuSequencerTest, MetadataObu) {
   InitializeDescriptorObus();
 
+  metadata_obus_.emplace_back(MetadataObu::Create(
+      ObuHeader{.obu_type = kObuIaMetadata}, MetadataITUTT35()));
+
+  const std::list<const ObuBase*> expected_sequence = {
+      &ia_sequence_header_obu_.value(),
+      &metadata_obus_.back(),
+      &codec_config_obus_.at(kCodecConfigId),
+      &audio_elements_.at(kFirstAudioElementId).obu,
+      &mix_presentation_obus_.back(),
+  };
+
+  ValidatePushDescriptorObus(expected_sequence);
+}
+
+TEST_F(ObuSequencerTest, CodecConfigAreAscendingOrderByDefault) {
+  ia_sequence_header_obu_.emplace(ObuHeader(),
+                                  ProfileVersion::kIamfSimpleProfile,
+                                  ProfileVersion::kIamfSimpleProfile);
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus_);
   // Initialize a second Codec Config OBU.
   const DecodedUleb128 kSecondCodecConfigId = 101;
   AddLpcmCodecConfigWithIdAndSampleRate(kSecondCodecConfigId, kSampleRate,
                                         codec_config_obus_);
+  AddAmbisonicsMonoAudioElementWithSubstreamIds(
+      kFirstAudioElementId, kCodecConfigId, {kFirstSubstreamId},
+      codec_config_obus_, audio_elements_);
+  AddMixPresentationObuWithAudioElementIds(
+      kFirstMixPresentationId, {kFirstAudioElementId},
+      kCommonMixGainParameterId, kCommonMixGainParameterRate,
+      mix_presentation_obus_);
 
   // IAMF makes no recommendation for the ordering between multiple descriptor
   // OBUs of the same type. By default `WriteDescriptorObus` orders them in
@@ -711,11 +756,12 @@ TEST_F(ObuSequencerTest, MixPresentationsMaintainOriginalOrder) {
 TEST(WriteDescriptorObus,
      InvalidWhenMixPresentationDoesNotAgreeWithIaSequenceHeader) {
   IASequenceHeaderObu ia_sequence_header_obu(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfSimpleProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfSimpleProfile);
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
+  const std::list<MetadataObu> kNoMetadataObus;
   InitializeDescriptorObusForTwoMonoAmbisonicsAudioElement(
       codec_config_obus, audio_elements, mix_presentation_obus);
   MockObuSequencer mock_obu_sequencer(
@@ -723,18 +769,19 @@ TEST(WriteDescriptorObus,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  ia_sequence_header_obu, codec_config_obus, audio_elements,
-                  mix_presentation_obus, /*arbitrary_obus=*/{}),
+                  ia_sequence_header_obu, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, /*arbitrary_obus=*/{}),
               Not(IsOk()));
 }
 
 TEST(WriteDescriptorObus, ValidWhenMixPresentationAgreesWithIaSequenceHeader) {
-  IASequenceHeaderObu ia_sequence_header_obu(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+  IASequenceHeaderObu ia_sequence_header_obu(ObuHeader(),
+                                             ProfileVersion::kIamfSimpleProfile,
+                                             ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
+  const std::list<MetadataObu> kNoMetadataObus;
   InitializeDescriptorObusForTwoMonoAmbisonicsAudioElement(
       codec_config_obus, audio_elements, mix_presentation_obus);
   MockObuSequencer mock_obu_sequencer(
@@ -742,106 +789,62 @@ TEST(WriteDescriptorObus, ValidWhenMixPresentationAgreesWithIaSequenceHeader) {
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  ia_sequence_header_obu, codec_config_obus, audio_elements,
-                  mix_presentation_obus, /*arbitrary_obus=*/{}),
+                  ia_sequence_header_obu, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, /*arbitrary_obus=*/{}),
               IsOk());
 }
 
 TEST(PushDescriptorObus, SucceedsWithIaSequenceHeaderOnly) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
-}
-
-TEST(PickAndPlace, SucceedsWithIaSequenceHeaderOnly) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               IsOk());
 }
 
 TEST(PushDescriptorObus, FailsWhenCalledTwice) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               IsOk());
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
-              Not(IsOk()));
-}
-
-TEST(PickAndPlace, FailsWhenCalledTwice) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
-              IsOk());
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               Not(IsOk()));
 }
 
 TEST(PushDescriptorObus, ForwardsPropertiesToPushSerializedDescriptorObus) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   InitializeDescriptorObusForTwoMonoAmbisonicsAudioElement(
       codec_config_obus, audio_elements, mix_presentation_obus);
   MockObuSequencer mock_obu_sequencer(
@@ -866,48 +869,8 @@ TEST(PushDescriptorObus, ForwardsPropertiesToPushSerializedDescriptorObus) {
           kExpectedCommonBitDepth, kOmitFirstPts, kExpectedNumChannels, _));
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
-              IsOk());
-}
-
-TEST(PickAndPlace, ForwardsPropertiesToPushSerializedDescriptorObus) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  InitializeDescriptorObusForTwoMonoAmbisonicsAudioElement(
-      codec_config_obus, audio_elements, mix_presentation_obus);
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // Several properties should match values derived from the descriptor OBUs.
-  const auto& codec_config_obu = codec_config_obus.begin()->second;
-  const uint32_t kExpectedCommonSamplesPerFrame =
-      codec_config_obu.GetNumSamplesPerFrame();
-  const uint32_t kExpectedCommonSampleRate =
-      codec_config_obu.GetOutputSampleRate();
-  const uint8_t kExpectedCommonBitDepth =
-      codec_config_obu.GetBitDepthToMeasureLoudness();
-  const std::optional<InternalTimestamp> kOmitFirstPts = std::nullopt;
-  const int kExpectedNumChannels = 2;
-  const std::vector<uint8_t> descriptor_obus = {1, 2, 3};
-  EXPECT_CALL(
-      mock_obu_sequencer,
-      PushSerializedDescriptorObus(
-          kExpectedCommonSamplesPerFrame, kExpectedCommonSampleRate,
-          kExpectedCommonBitDepth, kOmitFirstPts, kExpectedNumChannels, _));
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               IsOk());
 }
 
@@ -916,12 +879,13 @@ TEST(PushDescriptorObus,
   // Configure the OBU sequencer to not delay descriptors. This means the
   // properties can be forwarded right away.
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
@@ -942,8 +906,8 @@ TEST(PushDescriptorObus,
                   kExpectedNumChannels, _));
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               IsOk());
 }
 
@@ -954,18 +918,19 @@ TEST(
   // sample is known. We can't detect it is a trivial IA Sequence, until the
   // sequencer is closed.
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   MockObuSequencer mock_obu_sequencer(*LebGenerator::Create(),
                                       kDoNotIncludeTemporalDelimiters,
                                       kDelayDescriptorsUntilTrimAtStartIsKnown);
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               IsOk());
 
   // The properties themselves are arbitrary, but "reasonable" defaults. This is
@@ -986,16 +951,18 @@ TEST(
   EXPECT_THAT(mock_obu_sequencer.Close(), IsOk());
 }
 
-TEST(PickAndPlace, ForwardsDefaultPropertiesForTrivialIaSequences) {
+TEST(PushDescriptorObusThenClose,
+     ForwardsDefaultPropertiesForTrivialIaSequences) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<AudioFrameWithData> kNoAudioFrames;
   const std::list<ParameterBlockWithData> kNoParameterBlocks;
   const std::list<ArbitraryObu> kNoArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   MockObuSequencer mock_obu_sequencer(*LebGenerator::Create(),
                                       kDoNotIncludeTemporalDelimiters,
                                       kDelayDescriptorsUntilTrimAtStartIsKnown);
@@ -1014,21 +981,22 @@ TEST(PickAndPlace, ForwardsDefaultPropertiesForTrivialIaSequences) {
                   kExpectedCommonBitDepth, kFirstUntrimmedTimestamp,
                   kExpectedNumChannels, _));
 
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               IsOk());
+  EXPECT_THAT(mock_obu_sequencer.Close(), IsOk());
 }
 
 TEST(PushDescriptorObus, ForwardsSerializedDescriptorObusToPushDescriptorObus) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
+  const std::list<MetadataObu> kNoMetadataObus;
   InitializeDescriptorObusForOneMonoAmbisonicsAudioElement(
       codec_config_obus, audio_elements, mix_presentation_obus);
   MockObuSequencer mock_obu_sequencer(
@@ -1044,49 +1012,19 @@ TEST(PushDescriptorObus, ForwardsSerializedDescriptorObusToPushDescriptorObus) {
                                            MakeConstSpan(descriptor_obus)));
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
-              IsOk());
-}
-
-TEST(PickAndPlace, ForwardsSerializedDescriptorObusToPushDescriptorObus) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  InitializeDescriptorObusForOneMonoAmbisonicsAudioElement(
-      codec_config_obus, audio_elements, mix_presentation_obus);
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // The spec prescribes an order among different types of descriptor OBUs.
-  const auto descriptor_obus = SerializeObusExpectOk(std::list<const ObuBase*>{
-      &kIaSequenceHeader, &codec_config_obus.begin()->second,
-      &audio_elements.begin()->second.obu, &mix_presentation_obus.front()});
-  EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedDescriptorObus(_, _, _, _, _,
-                                           MakeConstSpan(descriptor_obus)));
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               IsOk());
 }
 
 TEST(PushDescriptorObus, ForwardsArbitraryObusToPushSerializedDescriptorObus) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const CodecConfigsById kNoCodecConfigsById;
+  const std::list<MetadataObu> kNoMetadataObus;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kArbitraryObuAfterIaSequenceHeader(
       {ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
                     ArbitraryObu::kInsertionHookAfterIaSequenceHeader)});
@@ -1102,48 +1040,20 @@ TEST(PushDescriptorObus, ForwardsArbitraryObusToPushSerializedDescriptorObus) {
                                            MakeConstSpan(descriptor_obus)));
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kArbitraryObuAfterIaSequenceHeader),
-              IsOk());
-}
-
-TEST(PickAndPlace, ForwardsArbitraryObusToPushSerializedDescriptorObus) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kArbitraryObuAfterIaSequenceHeader(
-      {ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
-                    ArbitraryObu::kInsertionHookAfterIaSequenceHeader)});
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // Custom arbitrary OBUs can be placed according to their hook.
-  const auto descriptor_obus = SerializeObusExpectOk(std::list<const ObuBase*>{
-      &kIaSequenceHeader, &kArbitraryObuAfterIaSequenceHeader.front()});
-  EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedDescriptorObus(_, _, _, _, _,
-                                           MakeConstSpan(descriptor_obus)));
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoAudioFrames, kNoParameterBlocks,
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus,
                   kArbitraryObuAfterIaSequenceHeader),
               IsOk());
 }
 
 TEST(PushTemporalUnit, ForwardsPropertiesToPushAllTemporalUnits) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  const std::list<MetadataObu> kNoMetadataObus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   std::list<AudioFrameWithData> audio_frames;
   const std::list<ParameterBlockWithData> kNoParameterBlocks;
   const std::list<ArbitraryObu> kNoArbitraryObus;
@@ -1161,94 +1071,87 @@ TEST(PushTemporalUnit, ForwardsPropertiesToPushAllTemporalUnits) {
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               IsOk());
 
-  EXPECT_CALL(
-      mock_obu_sequencer,
-      PushSerializedTemporalUnit(kExpectedTimestamp, kExpectedNumSamples, _));
+  EXPECT_CALL(mock_obu_sequencer,
+              PushSerializedTemporalUnit(kExpectedTimestamp,
+                                         kExpectedNumSamples, _, _));
 
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*temporal_unit), IsOk());
 }
 
-TEST(PickAndPlace, ForwardsPropertiesToPushAllTemporalUnits) {
+TEST(PushTemporalUnit, ForwardsIsKeyFrame) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  InitializeOneFrameIaSequenceWithMixPresentation(
-      codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
-  audio_frames.front().obu.header_.num_samples_to_trim_at_start = 2;
-  audio_frames.front().obu.header_.num_samples_to_trim_at_end = 1;
-  // We expect eight samples per frame, less the trimmed samples.
-  constexpr int kExpectedTimestamp = 0;
-  constexpr int kExpectedNumSamples = 5;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  const std::list<MetadataObu> kNoMetadataObus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
+  const std::list<ArbitraryObu> kNoDescriptorArbitraryObus;
+  InitializeDescriptorObusForOneMonoAmbisonicsAudioElement(
+      codec_config_obus, audio_elements, mix_presentation_obus);
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  EXPECT_CALL(
-      mock_obu_sequencer,
-      PushSerializedTemporalUnit(kExpectedTimestamp, kExpectedNumSamples, _));
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, audio_frames, kNoParameterBlocks,
-                  kNoArbitraryObus),
-              IsOk());
-}
-
-TEST(PickAndPlace, OrdersTemporalUnitsByTimestamp) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  std::list<AudioFrameWithData> two_audio_frames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  InitializeOneFrameIaSequenceWithMixPresentation(
-      codec_config_obus, audio_elements, mix_presentation_obus,
-      two_audio_frames);
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          mix_presentation_obus, kNoDescriptorArbitraryObus),
+      IsOk());
+  // Prepare the first temporal unit, which is a key frame.
+  std::list<ArbitraryObu> kKeyFrameArbitraryObus({ArbitraryObu(
+      kObuIaTemporalDelimiter, ObuHeader{.type_specific_flag = false},
+      /*payload=*/{}, ArbitraryObu::kInsertionHookBeforeParameterBlocksAtTick,
+      0)});
+  std::list<AudioFrameWithData> first_temporal_unit_audio_frames;
   AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
-      kFirstAudioElementId, kFirstSubstreamId, kSecondTimestamp,
-      kThirdTimestamp, audio_elements, two_audio_frames);
-  // Ok, it is strange, to have audio frames in the wrong order. But the
-  // sequencer handles this and arranges as per the timestamp.
-  std::swap(two_audio_frames.front(), two_audio_frames.back());
-  MockObuSequencer mock_obu_sequencer(*LebGenerator::Create(),
-                                      kDoNotIncludeTemporalDelimiters,
-                                      kDelayDescriptorsUntilTrimAtStartIsKnown);
+      kFirstAudioElementId, kFirstSubstreamId, 0, 8, audio_elements,
+      first_temporal_unit_audio_frames);
+  const auto key_frame_temporal_unit = TemporalUnitView::Create(
+      kNoParameterBlocks, first_temporal_unit_audio_frames,
+      kKeyFrameArbitraryObus);
+  ASSERT_THAT(key_frame_temporal_unit, IsOk());
+  // Prepare the second temporal unit, which is not a key frame.
+  std::list<AudioFrameWithData> second_temporal_unit_audio_frames;
+  std::list<ArbitraryObu> kNonKeyFrameArbitraryObus({ArbitraryObu(
+      kObuIaTemporalDelimiter, ObuHeader{.type_specific_flag = true},
+      /*payload=*/{}, ArbitraryObu::kInsertionHookBeforeParameterBlocksAtTick,
+      0)});
+  AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
+      kFirstAudioElementId, kFirstSubstreamId, 0, 8, audio_elements,
+      second_temporal_unit_audio_frames);
+  const auto non_key_frame_temporal_unit = TemporalUnitView::Create(
+      kNoParameterBlocks, second_temporal_unit_audio_frames,
+      kNonKeyFrameArbitraryObus);
+  ASSERT_THAT(non_key_frame_temporal_unit, IsOk());
 
-  // The cumulative number of samples to trim at the start of the IA Sequence
-  // for the initial audio frane(s).
+  constexpr bool kExpectFirstFrameIsKeyFrame = true;
   EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedTemporalUnit(kFirstTimestamp, _, _));
-  EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedTemporalUnit(kSecondTimestamp, _, _));
+              PushSerializedTemporalUnit(kFirstTimestamp, _,
+                                         kExpectFirstFrameIsKeyFrame, _));
+  EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*key_frame_temporal_unit),
+              IsOk());
 
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, two_audio_frames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+  constexpr bool kExpectSecondFrameIsNotKeyFrame = false;
+  EXPECT_CALL(mock_obu_sequencer,
+              PushSerializedTemporalUnit(kFirstTimestamp, _,
+                                         kExpectSecondFrameIsNotKeyFrame, _));
+  EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*non_key_frame_temporal_unit),
               IsOk());
 }
 
 TEST(PushTemporalUnit,
      ForwardsNumUntrimmedSamplesToPushSerializedTemporalUnitWhenConfigured) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  const std::list<MetadataObu> kNoMetadataObus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   const std::list<ParameterBlockWithData> kNoParameterBlocks;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   std::list<AudioFrameWithData> first_audio_frame;
@@ -1276,8 +1179,8 @@ TEST(PushTemporalUnit,
   // Neither the initial descriptors, nor the first temporal unit have enough
   // information to determine the first untrimmed timestamp.
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               IsOk());
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*first_temporal_unit),
               IsOk());
@@ -1291,49 +1194,12 @@ TEST(PushTemporalUnit,
               IsOk());
 }
 
-TEST(PickAndPlace,
-     ForwardsNumUntrimmedSamplesToPushAllTemporalUnitsWhenConfigured) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  InitializeOneFrameIaSequenceWithMixPresentation(
-      codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
-  audio_frames.back().obu.header_.num_samples_to_trim_at_start = 8;
-  AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
-      kFirstAudioElementId, kFirstSubstreamId, kSecondTimestamp,
-      kThirdTimestamp, audio_elements, audio_frames);
-  audio_frames.back().obu.header_.num_samples_to_trim_at_start = 3;
-  // The first frame is fully trimmed. The second frame is partially trimmed.
-  constexpr std::optional<InternalTimestamp> kExpectedFirstUntrimmedTimestamp =
-      11;
-  MockObuSequencer mock_obu_sequencer(*LebGenerator::Create(),
-                                      kDoNotIncludeTemporalDelimiters,
-                                      kDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // The cumulative number of samples to trim at the start of the IA Sequence
-  // for the initial audio frane(s).
-  EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedDescriptorObus(
-                  _, _, _, kExpectedFirstUntrimmedTimestamp, _, _));
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, audio_frames, kNoParameterBlocks,
-                  kNoArbitraryObus),
-              IsOk());
-}
-
 TEST(PushDescriptorObus, ReturnsErrorWhenResamplingWouldBeRequired) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  const std::list<MetadataObu> kNoMetadataObus;
   // Theoretically, a future profile may support multiple codec config OBUs with
   // different sample rates. The underlying code is written to only support IAMF
   // v1.1.0 profiles, which all only support a single codec config OBU.
@@ -1345,59 +1211,28 @@ TEST(PushDescriptorObus, ReturnsErrorWhenResamplingWouldBeRequired) {
                                         codec_config_obus);
   AddLpcmCodecConfigWithIdAndSampleRate(kSecondCodecConfigId, kSecondSampleRate,
                                         codec_config_obus);
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(*LebGenerator::Create(),
                                       kDoNotIncludeTemporalDelimiters,
                                       kDelayDescriptorsUntilTrimAtStartIsKnown);
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
-              Not(IsOk()));
-}
-
-TEST(PickAndPlace, ReturnsErrorWhenResamplingWouldBeRequired) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  // Theoretically, a future profile may support multiple codec config OBUs with
-  // different sample rates. The underlying code is written to only support IAMF
-  // v1.1.0 profiles, which all only support a single codec config OBU.
-  constexpr uint32_t kCodecConfigId = 1;
-  constexpr uint32_t kSecondCodecConfigId = 2;
-  constexpr uint32_t kSampleRate = 48000;
-  constexpr uint32_t kSecondSampleRate = 44100;
-  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
-                                        codec_config_obus);
-  AddLpcmCodecConfigWithIdAndSampleRate(kSecondCodecConfigId, kSecondSampleRate,
-                                        codec_config_obus);
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  MockObuSequencer mock_obu_sequencer(*LebGenerator::Create(),
-                                      kDoNotIncludeTemporalDelimiters,
-                                      kDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               Not(IsOk()));
 }
 
 TEST(PushTemporalUnit,
      ReturnsErrorWhenSamplesAreTrimmedFromStartAfterFirstUntrimmedSample) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById codec_config_obus;
+  const std::list<MetadataObu> kNoMetadataObus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   const std::list<ParameterBlockWithData> kNoParameterBlocks;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   std::list<AudioFrameWithData> first_audio_frame;
@@ -1422,8 +1257,8 @@ TEST(PushTemporalUnit,
                                       kDoNotIncludeTemporalDelimiters,
                                       kDelayDescriptorsUntilTrimAtStartIsKnown);
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               IsOk());
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*first_temporal_unit),
               IsOk());
@@ -1434,44 +1269,14 @@ TEST(PushTemporalUnit,
               Not(IsOk()));
 }
 
-TEST(PickAndPlace,
-     ReturnsErrorWhenSamplesAreTrimmedFromStartAfterFirstUntrimmedSample) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  InitializeOneFrameIaSequenceWithMixPresentation(
-      codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
-  audio_frames.back().obu.header_.num_samples_to_trim_at_start = 0;
-  // Corrupt the data by adding a second frame with samples trimmed from the
-  // start, after the first frame had no trimmed samples.
-  AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
-      kFirstAudioElementId, kFirstSubstreamId, kSecondTimestamp,
-      kThirdTimestamp, audio_elements, audio_frames);
-  audio_frames.back().obu.header_.num_samples_to_trim_at_start = 1;
-  MockObuSequencer mock_obu_sequencer(*LebGenerator::Create(),
-                                      kDoNotIncludeTemporalDelimiters,
-                                      kDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, audio_frames, kNoParameterBlocks,
-                  kNoArbitraryObus),
-              Not(IsOk()));
-}
-
 TEST(PushTemporalUnit, ForwardsObusToPushSerializedTemporalUnit) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   std::list<AudioFrameWithData> audio_frames;
   DemixingParamDefinition param_definition =
       CreateDemixingParamDefinition(kFirstDemixingParameterId);
@@ -1487,8 +1292,8 @@ TEST(PushTemporalUnit, ForwardsObusToPushSerializedTemporalUnit) {
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               IsOk());
 
   // The spec prescribes an order among different types of OBUs.
@@ -1497,52 +1302,19 @@ TEST(PushTemporalUnit, ForwardsObusToPushSerializedTemporalUnit) {
           parameter_blocks.front().obu.get(), &audio_frames.front().obu});
   EXPECT_CALL(mock_obu_sequencer,
               PushSerializedTemporalUnit(
-                  _, _, MakeConstSpan(serialized_temporal_unit)));
+                  _, _, _, MakeConstSpan(serialized_temporal_unit)));
 
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*temporal_unit), IsOk());
 }
 
-TEST(PickAndPlace, ForwardsObusToPushSerializedTemporalUnit) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  DemixingParamDefinition param_definition =
-      CreateDemixingParamDefinition(kFirstDemixingParameterId);
-  std::list<ParameterBlockWithData> parameter_blocks;
-  InitializeOneParameterBlockAndOneAudioFrame(
-      param_definition, parameter_blocks, audio_frames, codec_config_obus,
-      audio_elements);
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // The spec prescribes an order among different types of OBUs.
-  const std::vector<uint8_t> serialized_temporal_unit =
-      SerializeObusExpectOk(std::list<const ObuBase*>{
-          parameter_blocks.front().obu.get(), &audio_frames.front().obu});
-  EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedTemporalUnit(
-                  _, _, MakeConstSpan(serialized_temporal_unit)));
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, audio_frames, parameter_blocks,
-                  kNoArbitraryObus),
-              IsOk());
-}
-
 TEST(PushTemporalUnit, ForwardsArbitraryObusToPushSerializedTemporalUnit) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequenceWithMixPresentation(
       codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
@@ -1557,54 +1329,21 @@ TEST(PushTemporalUnit, ForwardsArbitraryObusToPushSerializedTemporalUnit) {
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kArbitraryObuBeforeFirstAudioFrame),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, codec_config_obus, audio_elements,
+          mix_presentation_obus, kArbitraryObuBeforeFirstAudioFrame),
+      IsOk());
 
   // Custom arbitrary OBUs can be placed according to their hook.
   const std::vector<uint8_t> serialized_audio_frame = SerializeObusExpectOk(
       std::list<const ObuBase*>{&audio_frames.front().obu,
                                 &kArbitraryObuBeforeFirstAudioFrame.front()});
-  EXPECT_CALL(
-      mock_obu_sequencer,
-      PushSerializedTemporalUnit(_, _, MakeConstSpan(serialized_audio_frame)));
+  EXPECT_CALL(mock_obu_sequencer,
+              PushSerializedTemporalUnit(
+                  _, _, _, MakeConstSpan(serialized_audio_frame)));
 
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*first_temporal_unit),
-              IsOk());
-}
-
-TEST(PickAndPlace, ForwardsArbitraryObusToPushSerializedTemporalUnit) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  InitializeOneFrameIaSequenceWithMixPresentation(
-      codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kArbitraryObuBeforeFirstAudioFrame(
-      {ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
-                    ArbitraryObu::kInsertionHookAfterAudioFramesAtTick,
-                    kFirstTimestamp)});
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // Custom arbitrary OBUs can be placed according to their hook.
-  const std::vector<uint8_t> serialized_audio_frame = SerializeObusExpectOk(
-      std::list<const ObuBase*>{&audio_frames.front().obu,
-                                &kArbitraryObuBeforeFirstAudioFrame.front()});
-  EXPECT_CALL(
-      mock_obu_sequencer,
-      PushSerializedTemporalUnit(_, _, MakeConstSpan(serialized_audio_frame)));
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, audio_frames, kNoParameterBlocks,
-                  kArbitraryObuBeforeFirstAudioFrame),
               IsOk());
 }
 
@@ -1629,33 +1368,6 @@ TEST(Close, FailsWhenCalledTwice) {
   EXPECT_THAT(mock_obu_sequencer.Close(), Not(IsOk()));
 }
 
-TEST(PickAndPlace, CallsCloseDerivedWhenDone) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kArbitraryObuAfterIaSequenceHeader(
-      {ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
-                    ArbitraryObu::kInsertionHookAfterIaSequenceHeader)});
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // `CloseDerived` is called when done, which allows concrete implementation to
-  // finalize and optionally close their output streams.
-  EXPECT_CALL(mock_obu_sequencer, CloseDerived());
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoAudioFrames, kNoParameterBlocks,
-                  kArbitraryObuAfterIaSequenceHeader),
-              IsOk());
-}
-
 TEST(Abort, CallsAbortDerived) {
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
@@ -1670,11 +1382,12 @@ TEST(Abort, CallsAbortDerived) {
 
 TEST(PushDescriptorObus, CallsAbortDerivedWhenPushDescriptorObusFails) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   InitializeDescriptorObusForTwoMonoAmbisonicsAudioElement(
       codec_config_obus, audio_elements, mix_presentation_obus);
   const std::list<ArbitraryObu> kNoArbitraryObus;
@@ -1690,48 +1403,19 @@ TEST(PushDescriptorObus, CallsAbortDerivedWhenPushDescriptorObusFails) {
   EXPECT_CALL(mock_obu_sequencer, AbortDerived()).Times(1);
 
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
-              Not(IsOk()));
-}
-
-TEST(PickAndPlace, CallsAbortDerivedWhenPushDescriptorObusFails) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  InitializeDescriptorObusForTwoMonoAmbisonicsAudioElement(
-      codec_config_obus, audio_elements, mix_presentation_obus);
-  const std::list<AudioFrameWithData> kNoAudioFrames;
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // If `PushSerializedDescriptorObus` fails, `Abort` is called. This allows
-  // concrete implementation to clean up and remove the file in one place.
-  EXPECT_CALL(mock_obu_sequencer,
-              PushSerializedDescriptorObus(_, _, _, _, _, _))
-      .WillOnce(Return(absl::InternalError("")));
-  EXPECT_CALL(mock_obu_sequencer, AbortDerived()).Times(1);
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoAudioFrames, kNoParameterBlocks,
-                  kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               Not(IsOk()));
 }
 
 TEST(PushTemporalUnit, CallsAbortDerivedWhenPushAllTemporalUnitsFails) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequenceWithMixPresentation(
       codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
@@ -1744,57 +1428,28 @@ TEST(PushTemporalUnit, CallsAbortDerivedWhenPushAllTemporalUnitsFails) {
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, codec_config_obus,
+                  audio_elements, mix_presentation_obus, kNoArbitraryObus),
               IsOk());
 
   // If `PushSerializedTemporalUnit` fails, `AbortDerived` is called. This
   // allows concrete implementation to clean up and remove the file in one
   // place.
-  EXPECT_CALL(mock_obu_sequencer, PushSerializedTemporalUnit(_, _, _))
+  EXPECT_CALL(mock_obu_sequencer, PushSerializedTemporalUnit(_, _, _, _))
       .WillOnce(Return(absl::InternalError("")));
   EXPECT_CALL(mock_obu_sequencer, AbortDerived()).Times(1);
 
   EXPECT_THAT(mock_obu_sequencer.PushTemporalUnit(*temporal_unit), Not(IsOk()));
 }
 
-TEST(PickAndPlace, CallsAbortDerivedWhenPushAllTemporalUnitsFails) {
-  const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
-  std::list<AudioFrameWithData> audio_frames;
-  InitializeOneFrameIaSequenceWithMixPresentation(
-      codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
-  const std::list<ParameterBlockWithData> kNoParameterBlocks;
-  const std::list<ArbitraryObu> kNoArbitraryObus;
-  MockObuSequencer mock_obu_sequencer(
-      *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
-      kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-
-  // If `PushSerializedTemporalUnit` fails, `AbortDerived` is called. This
-  // allows concrete implementation to clean up and remove the file in one
-  // place.
-  EXPECT_CALL(mock_obu_sequencer, PushSerializedTemporalUnit(_, _, _))
-      .WillOnce(Return(absl::InternalError("")));
-  EXPECT_CALL(mock_obu_sequencer, AbortDerived()).Times(1);
-
-  EXPECT_THAT(mock_obu_sequencer.PickAndPlace(
-                  kIaSequenceHeader, codec_config_obus, audio_elements,
-                  mix_presentation_obus, audio_frames, kNoParameterBlocks,
-                  kNoArbitraryObus),
-              Not(IsOk()));
-}
-
 TEST(PushTemporalUnit, FailsWhenBeforePushDescriptorObus) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequenceWithMixPresentation(
       codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
@@ -1813,11 +1468,12 @@ TEST(PushTemporalUnit, FailsWhenBeforePushDescriptorObus) {
 
 TEST(PushTemporalUnit, FailsWhenCalledAfterClose) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequenceWithMixPresentation(
       codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
@@ -1836,11 +1492,12 @@ TEST(PushTemporalUnit, FailsWhenCalledAfterClose) {
 
 TEST(PushTemporalUnit, FailsWhenCalledAfterAbort) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
-  std::list<MixPresentationObu> mix_presentation_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  MixPresentationObus mix_presentation_obus;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequenceWithMixPresentation(
       codec_config_obus, audio_elements, mix_presentation_obus, audio_frames);
@@ -1860,22 +1517,24 @@ TEST(PushTemporalUnit, FailsWhenCalledAfterAbort) {
 TEST(UpdateDescriptorObusAndClose,
      ForwardsDescriptorObusToPushFinalizedDescriptorObus) {
   const IASequenceHeaderObu kOriginalIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const IASequenceHeaderObu kUpdatedIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfBaseProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfBaseProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kOriginalIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kOriginalIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
   const auto expected_finalized_descriptor_obus = SerializeObusExpectOk(
       std::list<const ObuBase*>{&kUpdatedIaSequenceHeader});
 
@@ -1884,48 +1543,51 @@ TEST(UpdateDescriptorObusAndClose,
   EXPECT_CALL(mock_obu_sequencer, PushFinalizedDescriptorObus(MakeConstSpan(
                                       expected_finalized_descriptor_obus)));
 
-  EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kUpdatedIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.UpdateDescriptorObusAndClose(
+          kUpdatedIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
 }
 
 TEST(UpdateDescriptorObusAndClose, FailsBeforePushDescriptorObus) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
 
   EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               Not(IsOk()));
 }
 
 TEST(UpdateDescriptorObusAndClose, SubsequentCloseCallsFails) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
   EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               IsOk());
   EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kIaSequenceHeader, kNoCodecConfigObus, kNoAudioElements,
-                  kNoMixPresentationObus, kNoArbitraryObus),
+                  kIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
               IsOk());
 
   EXPECT_THAT(mock_obu_sequencer.Close(), Not(IsOk()));
@@ -1933,143 +1595,155 @@ TEST(UpdateDescriptorObusAndClose, SubsequentCloseCallsFails) {
 
 TEST(UpdateDescriptorObusAndClose, CallsCloseDerived) {
   const IASequenceHeaderObu kOriginalIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const IASequenceHeaderObu kUpdatedIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfBaseProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfBaseProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kOriginalIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kOriginalIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
   EXPECT_CALL(mock_obu_sequencer, CloseDerived()).Times(1);
 
-  EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kUpdatedIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.UpdateDescriptorObusAndClose(
+          kUpdatedIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
 }
 
 TEST(UpdateDescriptorObusAndClose,
      CallsAbortDerivedWhenPushFinalizedDescriptorObusFails) {
   const IASequenceHeaderObu kOriginalIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
   const IASequenceHeaderObu kUpdatedIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfBaseProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfBaseProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kOriginalIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kOriginalIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
   ON_CALL(mock_obu_sequencer, PushFinalizedDescriptorObus(_))
       .WillByDefault(Return(absl::InternalError("")));
   EXPECT_CALL(mock_obu_sequencer, AbortDerived()).Times(1);
 
-  EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kUpdatedIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              Not(IsOk()));
+  EXPECT_THAT(
+      mock_obu_sequencer.UpdateDescriptorObusAndClose(
+          kUpdatedIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      Not(IsOk()));
 }
 
 TEST(UpdateDescriptorObusAndClose, FailsWhenSerializedSizeChanges) {
   const IASequenceHeaderObu kOriginalIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const IASequenceHeaderObu kResizedIaSequenceHeader(
-      ObuHeader{.obu_extension_flag = true, .extension_header_size = 0},
-      IASequenceHeaderObu::kIaCode, ProfileVersion::kIamfBaseProfile,
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
       ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  const IASequenceHeaderObu kResizedIaSequenceHeader(
+      ObuHeader{.extension_header_bytes = std::vector<uint8_t>{'a', 'b', 'c'}},
+      ProfileVersion::kIamfBaseProfile, ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kOriginalIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kOriginalIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
 
   // Derived classes may assume the descriptor OBUs are the same size, to
   // permit writes in place. We could lift this restriction, but it's not
   // clear it's worth the effort.
-  EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kResizedIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              Not(IsOk()));
+  EXPECT_THAT(
+      mock_obu_sequencer.UpdateDescriptorObusAndClose(
+          kResizedIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      Not(IsOk()));
 }
 
 TEST(UpdateDescriptorObusAndClose,
      OmitsCallToPushFinalizedDescriptorObusWhenDescriptorsAreUnchanged) {
   const IASequenceHeaderObu kOriginalIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  const absl::flat_hash_map<DecodedUleb128, CodecConfigObu> kNoCodecConfigObus;
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  const std::list<MetadataObu> kNoMetadataObus;
+  const CodecConfigsById kNoCodecConfigsById;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kOriginalIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kOriginalIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
 
   // It's OK to call with identical descriptor OBUs, but we expect the sequencer
   // to safely close without needing to update the finalized descriptor OBUs.
   EXPECT_CALL(mock_obu_sequencer, PushFinalizedDescriptorObus(_)).Times(0);
   EXPECT_CALL(mock_obu_sequencer, CloseDerived()).Times(1);
 
-  EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kOriginalIaSequenceHeader, kNoCodecConfigObus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.UpdateDescriptorObusAndClose(
+          kOriginalIaSequenceHeader, kNoMetadataObus, kNoCodecConfigsById,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
 }
 
 TEST(UpdateDescriptorObusAndClose, FailsWhenCodecConfigPropertiesChange) {
   const IASequenceHeaderObu kIaSequenceHeader(
-      ObuHeader(), IASequenceHeaderObu::kIaCode,
-      ProfileVersion::kIamfSimpleProfile, ProfileVersion::kIamfBaseProfile);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu>
-      original_codec_config_obus;
+      ObuHeader(), ProfileVersion::kIamfSimpleProfile,
+      ProfileVersion::kIamfBaseProfile);
+  CodecConfigsById original_codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, 48000,
                                         original_codec_config_obus);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu>
-      modified_codec_config_obus;
+  CodecConfigsById modified_codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, 44100,
                                         modified_codec_config_obus);
-  const absl::flat_hash_map<uint32_t, AudioElementWithData> kNoAudioElements;
-  const std::list<MixPresentationObu> kNoMixPresentationObus;
+  const std::list<MetadataObu> kNoMetadataObus;
+  const AudioElementsById kNoAudioElements;
+  const MixPresentationObus kNoMixPresentationObus;
   const std::list<ArbitraryObu> kNoArbitraryObus;
   MockObuSequencer mock_obu_sequencer(
       *LebGenerator::Create(), kDoNotIncludeTemporalDelimiters,
       kDoNotDelayDescriptorsUntilTrimAtStartIsKnown);
-  EXPECT_THAT(mock_obu_sequencer.PushDescriptorObus(
-                  kIaSequenceHeader, original_codec_config_obus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              IsOk());
+  EXPECT_THAT(
+      mock_obu_sequencer.PushDescriptorObus(
+          kIaSequenceHeader, kNoMetadataObus, original_codec_config_obus,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      IsOk());
 
-  EXPECT_THAT(mock_obu_sequencer.UpdateDescriptorObusAndClose(
-                  kIaSequenceHeader, modified_codec_config_obus,
-                  kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
-              Not(IsOk()));
+  EXPECT_THAT(
+      mock_obu_sequencer.UpdateDescriptorObusAndClose(
+          kIaSequenceHeader, kNoMetadataObus, modified_codec_config_obus,
+          kNoAudioElements, kNoMixPresentationObus, kNoArbitraryObus),
+      Not(IsOk()));
 }
 
 }  // namespace

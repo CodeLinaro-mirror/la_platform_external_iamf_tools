@@ -13,6 +13,7 @@
 #define OBU_MIX_PRESENTATION_H_
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -25,28 +26,11 @@
 #include "iamf/common/write_bit_buffer.h"
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/rendering_config.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
-
-struct RenderingConfig {
-  /*!\brief A 2-bit enum describing how to render the content to headphones. */
-  enum HeadphonesRenderingMode : uint8_t {
-    kHeadphonesRenderingModeStereo = 0,
-    kHeadphonesRenderingModeBinaural = 1,
-    kHeadphonesRenderingModeReserved2 = 2,
-    kHeadphonesRenderingModeReserved3 = 3,
-  };
-
-  friend bool operator==(const RenderingConfig& lhs,
-                         const RenderingConfig& rhs) = default;
-  HeadphonesRenderingMode headphones_rendering_mode;  // 2 bits.
-  uint8_t reserved;                                   // 6 bits.
-  DecodedUleb128 rendering_config_extension_size;
-  // Length `rendering_config_extension_size`.
-  std::vector<uint8_t> rendering_config_extension_bytes;
-};
 
 /*!\brief One of the audio elements within a sub-mix. */
 struct SubMixAudioElement {
@@ -59,7 +43,7 @@ struct SubMixAudioElement {
    * \return `absl::OkStatus()` if the layout is valid. A specific status if the
    *         write fails.
    */
-  absl::Status ReadAndValidate(const int32_t& count_label, ReadBitBuffer& rb);
+  absl::Status ReadAndValidate(const int32_t count_label, ReadBitBuffer& rb);
 
   // The ID of the associated Audio Element OBU.
   DecodedUleb128 audio_element_id;
@@ -101,8 +85,7 @@ struct LayoutExtension {
   friend bool operator==(const LayoutExtension& lhs,
                          const LayoutExtension& rhs) = default;
 
-  DecodedUleb128 info_type_size = 0;
-  // Length `info_type_size`.
+  // `info_type_size` is implicit based on the size of `info_type_bytes`
   std::vector<uint8_t> info_type_bytes;
 };
 
@@ -113,7 +96,7 @@ struct LoudnessInfo {
   enum InfoTypeBitmask : uint8_t {
     kTruePeak = 0x01,
     kAnchoredLoudness = 0x02,
-    kInfoTypeBitMask4 = 0x04,
+    kLive = 0x04,
     kInfoTypeBitMask8 = 0x08,
     kInfoTypeBitMask16 = 0x10,
     kInfoTypeBitMask32 = 0x20,
@@ -152,6 +135,10 @@ struct LoudspeakersSsConventionLayout {
   /*!\brief A 4-bit enum for loudspeaker layout.
    *
    * Sound systems A through J refer to ITU2051-3.
+   *
+   * Typically named in "A+B+C" convention, where A is the number of height
+   * speakers, B is the number of surround speakers, and C is the number of
+   * bottom speakers.
    */
   enum SoundSystem : uint8_t {
     kSoundSystemA_0_2_0 = 0,
@@ -164,11 +151,11 @@ struct LoudspeakersSsConventionLayout {
     kSoundSystemH_9_10_3 = 7,
     kSoundSystemI_0_7_0 = 8,
     kSoundSystemJ_4_7_0 = 9,
-    kSoundSystem10_2_7_0 = 10,
-    kSoundSystem11_2_3_0 = 11,
-    kSoundSystem12_0_1_0 = 12,
-    kSoundSystem13_6_9_0 = 13,
-    kSoundSystemBeginReserved = 14,
+    kSoundSystem10_2_7_0 = 10,  // IAMF's 7.1.2.
+    kSoundSystem11_2_3_0 = 11,  // IAMF's 3.1.2.
+    kSoundSystem12_0_1_0 = 12,  // IAMF's Mono.
+    kSoundSystem13_6_9_0 = 13,  // IAMF's 9.1.6.
+    kSoundSystem14_5_7_4 = 14,  // IAMF's 7.1.5.4.
     kSoundSystemEndReserved = 15,
   };
 
@@ -181,7 +168,7 @@ struct LoudspeakersSsConventionLayout {
    * \return `absl::OkStatus()` if the layout is valid. A specific status if the
    *         write fails.
    */
-  absl::Status Write(bool& found_stereo_layout, WriteBitBuffer& wb) const;
+  absl::Status Write(WriteBitBuffer& wb) const;
 
   /*!\brief Reads the layout from the buffer.
    *
@@ -247,6 +234,9 @@ struct Layout {
 
   friend bool operator==(const Layout& lhs, const Layout& rhs) = default;
 
+  /*!\brief Returns a stereo layout. */
+  static Layout MakeStereo();
+
   /*!\brief Reads and validates the Layout from the buffer.
    *
    * \param rb Buffer to read from.
@@ -291,7 +281,7 @@ struct MixPresentationSubMix {
    * \return `absl::OkStatus()` if the sub-mix is valid. A specific status if
    *         the read fails.
    */
-  absl::Status ReadAndValidate(const int32_t& count_label, ReadBitBuffer& rb);
+  absl::Status ReadAndValidate(const int32_t count_label, ReadBitBuffer& rb);
 
   // `num_audio_elements` is implicit based on the size of `audio_elements`.
   std::vector<SubMixAudioElement> audio_elements;
@@ -312,8 +302,14 @@ struct MixPresentationTags {
     std::string tag_value;
   };
 
-  friend bool operator==(const MixPresentationTags& lhs,
-                         const MixPresentationTags& rhs) = default;
+  /*!\brief Creates `MixPresentationTags` from the buffer.
+   *
+   * \param rb Buffer to read from.
+   * \return `absl::OkStatus()` if the `MixPresentationTags` is valid. A
+   *         specific status if the read fails.
+   */
+  static absl::StatusOr<MixPresentationTags> CreateFromBuffer(
+      ReadBitBuffer& rb);
 
   /*!\brief Writes the MixPresentationTags to the buffer.
    *
@@ -323,8 +319,57 @@ struct MixPresentationTags {
    */
   absl::Status ValidateAndWrite(WriteBitBuffer& wb) const;
 
+  friend bool operator==(const MixPresentationTags& lhs,
+                         const MixPresentationTags& rhs) = default;
+
   // `num_tags` is implicit based on the size of `tags`.
   std::vector<Tag> tags;
+};
+
+/*!\brief Enum for preferred loudspeaker renderer. */
+enum class PreferredLoudspeakerRenderer : uint8_t {
+  kNone = 0,
+
+  // Values in the range of [1, (1 << 8) - 1] are reserved.
+  kReservedStart = 1,
+  kReservedEnd = std::numeric_limits<uint8_t>::max(),
+};
+
+/*!\brief Enum for preferred binaural renderer. */
+enum class PreferredBinauralRenderer : uint8_t {
+  kNone = 0,
+
+  // Values in the range of [1, (1 << 8) - 1] are reserved.
+  kReservedStart = 1,
+  kReservedEnd = std::numeric_limits<uint8_t>::max(),
+};
+
+/*!\brief Optional fields in a Mix Presentation OBU. */
+struct MixPresentationOptionalFields {
+  /*!\brief Creates `MixPresentationOptionalFields` from the buffer.
+   *
+   * \param rb Buffer to read from.
+   * \return `absl::OkStatus()` if the `MixPresentationOptionalFields` is valid.
+   *         A specific status if the read fails.
+   */
+  static absl::StatusOr<MixPresentationOptionalFields> CreateFromBuffer(
+      ReadBitBuffer& rb);
+
+  /*!\brief Writes the `MixPresentationOptionalFields` to the buffer.
+   *
+   * \param wb Buffer to write to.
+   * \return `absl::OkStatus()` if the `MixPresentationOptionalFields` is valid.
+   *         A specific status if the write fails.
+   */
+  absl::Status ValidateAndWrite(WriteBitBuffer& wb) const;
+
+  friend bool operator==(const MixPresentationOptionalFields& lhs,
+                         const MixPresentationOptionalFields& rhs) = default;
+
+  DecodedUleb128 optional_fields_size;
+  PreferredLoudspeakerRenderer preferred_loudspeaker_renderer;
+  PreferredBinauralRenderer preferred_binaural_renderer;
+  std::vector<uint8_t> optional_fields_remaining_bytes;
 };
 
 /*!\brief Metadata required for post-processing the mixed audio signal.
@@ -339,6 +384,10 @@ struct MixPresentationTags {
  * In this case, it MAY choose to capture the loudness information from the
  * original IA Sequences in multiple sub-mixes, instead of recomputing the
  * loudness information for the final mix.
+ *
+ * This class has looser limits than the specification:
+ *   - When reading sub-mixes withoput a stereo layout, one will be
+ *     automatically added.
  */
 class MixPresentationObu : public ObuBase {
  public:
@@ -427,25 +476,20 @@ class MixPresentationObu : public ObuBase {
   std::vector<MixPresentationSubMix> sub_mixes_;
 
   // Implicitly included based on `obu_size` after writing the IAMF v1.1.0
-  // payload.
+  // payload. Must be present if `optional_fields_flag` in the OBU header
+  // is true.
   std::optional<MixPresentationTags> mix_presentation_tags_;
 
+  // Included if `optional_fields_flag` is true.
+  std::optional<MixPresentationOptionalFields> optional_fields_;
+
  private:
-  DecodedUleb128 mix_presentation_id_;
-  DecodedUleb128 count_label_;
-  // Length `count_label`.
-  std::vector<std::string> annotations_language_;
-  // Length `count_label`.
-  std::vector<std::string> localized_presentation_annotations_;
-
-  // `num_sub_mixes_` is implicit based on the size of `sub_mixes_`.
-
   // Used only by the factory create function.
   explicit MixPresentationObu(const ObuHeader& header)
       : ObuBase(header, kObuIaMixPresentation),
         sub_mixes_({}),
-        mix_presentation_id_(DecodedUleb128()),
-        count_label_(DecodedUleb128()),
+        mix_presentation_id_(0),
+        count_label_(0),
         annotations_language_({}),
         localized_presentation_annotations_({}) {}
   /*!\brief Writes the OBU payload to the buffer.
@@ -464,6 +508,15 @@ class MixPresentationObu : public ObuBase {
    */
   absl::Status ReadAndValidatePayloadDerived(int64_t payload_size,
                                              ReadBitBuffer& rb) override;
+
+  DecodedUleb128 mix_presentation_id_;
+  DecodedUleb128 count_label_;
+  // Length `count_label`.
+  std::vector<std::string> annotations_language_;
+  // Length `count_label`.
+  std::vector<std::string> localized_presentation_annotations_;
+
+  // `num_sub_mixes_` is implicit based on the size of `sub_mixes_`.
 };
 
 }  // namespace iamf_tools

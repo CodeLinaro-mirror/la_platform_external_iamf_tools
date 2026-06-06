@@ -16,7 +16,6 @@
 #include <optional>
 #include <vector>
 
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -30,6 +29,7 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
 
 typedef ::google::protobuf::RepeatedPtrField<
     iamf_tools_cli_proto::ArbitraryObuMetadata>
@@ -42,7 +42,7 @@ void FillArbitraryObu(
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       R"pb(
         insertion_hook: INSERTION_HOOK_BEFORE_DESCRIPTORS
-        obu_type: OBU_IA_RESERVED_24
+        obu_type: OBU_IA_RESERVED_25
         obu_header {
           obu_redundant_copy: false
           obu_trimming_status_flag: false
@@ -174,7 +174,7 @@ TEST(Generate, FailsOnInvalidInsertionHook) {
   ArbitraryObuGenerator generator(arbitrary_obu_metadatas);
   std::list<ArbitraryObu> arbitrary_obus;
 
-  EXPECT_FALSE(generator.Generate(arbitrary_obus).ok());
+  EXPECT_THAT(generator.Generate(arbitrary_obus), Not(IsOk()));
   EXPECT_TRUE(arbitrary_obus.empty());
 }
 
@@ -235,7 +235,7 @@ TEST_F(ArbitraryObuGeneratorTest, ReservedObu) {
   ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
       R"pb(
         insertion_hook: INSERTION_HOOK_BEFORE_DESCRIPTORS
-        obu_type: OBU_IA_RESERVED_24
+        obu_type: OBU_IA_RESERVED_25
         obu_header {
           obu_redundant_copy: false
           obu_trimming_status_flag: false
@@ -245,7 +245,7 @@ TEST_F(ArbitraryObuGeneratorTest, ReservedObu) {
       )pb",
       arbitrary_obu_metadata_.Add()));
 
-  expected_obus_.emplace_back(kObuIaReserved24, ObuHeader(),
+  expected_obus_.emplace_back(kObuIaReserved25, ObuHeader(),
                               std::vector<uint8_t>({'a', 'b', 'c'}),
                               ArbitraryObu::kInsertionHookBeforeDescriptors);
   InitAndTestGenerateExpectOk();
@@ -260,7 +260,6 @@ TEST_F(ArbitraryObuGeneratorTest, ObuWithExtensionHeader) {
           obu_redundant_copy: false
           obu_trimming_status_flag: false
           obu_extension_flag: true
-          extension_header_size: 5
           extension_header_bytes: "extra"
         }
         payload: "iamf\x00\x00"
@@ -269,9 +268,8 @@ TEST_F(ArbitraryObuGeneratorTest, ObuWithExtensionHeader) {
 
   expected_obus_.emplace_back(
       kObuIaSequenceHeader,
-      ObuHeader{.obu_extension_flag = true,
-                .extension_header_size = 5,
-                .extension_header_bytes = {'e', 'x', 't', 'r', 'a'}},
+      ObuHeader{.extension_header_bytes =
+                    std::vector<uint8_t>{'e', 'x', 't', 'r', 'a'}},
       std::vector<uint8_t>({'i', 'a', 'm', 'f', '\0', '\0'}),
       ArbitraryObu::kInsertionHookAfterDescriptors);
   InitAndTestGenerateExpectOk();
@@ -293,7 +291,7 @@ TEST_F(ArbitraryObuGeneratorTest, InvalidObuType) {
   std::list<ArbitraryObu> output_obus;
   ArbitraryObuGenerator generator(arbitrary_obu_metadata_);
 
-  EXPECT_FALSE(generator.Generate(output_obus).ok());
+  EXPECT_THAT(generator.Generate(output_obus), Not(IsOk()));
 }
 
 }  // namespace

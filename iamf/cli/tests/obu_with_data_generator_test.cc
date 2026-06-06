@@ -23,14 +23,13 @@
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
-#include "absl/container/node_hash_map.h"
 #include "absl/status/status_matchers.h"
-#include "absl/status/statusor.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/channel_label.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/parameters_manager.h"
@@ -39,10 +38,11 @@
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definition_variant.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
@@ -51,19 +51,27 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::absl_testing::IsOkAndHolds;
+using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
+using ::testing::Not;
 using ::testing::NotNull;
+using ::testing::Pair;
+using ::testing::UnorderedElementsAre;
+using ::testing::Values;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
 
 using enum ChannelLabel::Label;
 
-constexpr DecodedUleb128 kFirstAudioElementId = DecodedUleb128(1);
-constexpr DecodedUleb128 kSecondAudioElementId = DecodedUleb128(2);
-constexpr DecodedUleb128 kFirstCodecConfigId = DecodedUleb128(11);
-constexpr DecodedUleb128 kSecondCodecConfigId = DecodedUleb128(12);
-constexpr DecodedUleb128 kFirstSubstreamId = DecodedUleb128(21);
-constexpr DecodedUleb128 kSecondSubstreamId = DecodedUleb128(22);
-constexpr DecodedUleb128 kFirstParameterId = DecodedUleb128(31);
-constexpr DecodedUleb128 kSecondParameterId = DecodedUleb128(32);
+constexpr DecodedUleb128 kFirstAudioElementId = 1;
+constexpr DecodedUleb128 kSecondAudioElementId = 2;
+constexpr DecodedUleb128 kFirstCodecConfigId = 11;
+constexpr DecodedUleb128 kSecondCodecConfigId = 12;
+constexpr DecodedUleb128 kFirstSubstreamId = 21;
+constexpr DecodedUleb128 kSecondSubstreamId = 22;
+constexpr DecodedUleb128 kFirstParameterId = 31;
+constexpr DecodedUleb128 kSecondParameterId = 32;
 constexpr std::array<uint8_t, 12> kFirstReconGainValues = {
     255, 0, 125, 200, 150, 255, 255, 255, 255, 255, 255, 255};
 constexpr std::array<uint8_t, 12> kSecondReconGainValues = {
@@ -74,7 +82,6 @@ constexpr std::array<uint8_t, 12> kSecondReconGainValues = {
 constexpr uint8_t kApplyOutputGainToLeftChannel = 0x20;
 
 const ScalableChannelLayoutConfig kOneLayerStereoConfig{
-    .num_layers = 1,
     .channel_audio_layer_configs = {
         {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
          .output_gain_is_present_flag = false,
@@ -86,115 +93,46 @@ constexpr InternalTimestamp kEndTimestamp = 8;
 constexpr InternalTimestamp kDuration = 8;
 
 TEST(GenerateAudioElementWithData, ValidAudioElementWithCodecConfig) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementObu> audio_element_obus;
-  audio_element_obus.emplace(
-      kFirstAudioElementId,
-      AudioElementObu(
-          ObuHeader(), kFirstAudioElementId,
-          AudioElementObu::AudioElementType::kAudioElementChannelBased,
-          /*reserved=*/0, kFirstCodecConfigId));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  codec_config_obus.emplace(
-      kFirstCodecConfigId,
-      CodecConfigObu(ObuHeader(), kFirstCodecConfigId, CodecConfig()));
-  absl::StatusOr<absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>
-      audio_element_with_data_map =
-          ObuWithDataGenerator::GenerateAudioElementsWithData(
-              codec_config_obus, audio_element_obus);
-  EXPECT_THAT(audio_element_with_data_map, IsOk());
-  EXPECT_EQ((*audio_element_with_data_map).size(), 1);
+  auto obu = AudioElementObu::CreateForScalableChannelLayout(
+      ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kFirstCodecConfigId,
+      {kFirstSubstreamId}, kOneLayerStereoConfig);
+  ASSERT_THAT(obu, IsOk());
+  CodecConfigsById codec_config_obus;
+  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
+  auto audio_element_with_data =
+      ObuWithDataGenerator::GenerateAudioElementWithData(codec_config_obus,
+                                                         *obu);
+  EXPECT_THAT(audio_element_with_data, IsOk());
 
   auto iter = codec_config_obus.find(kFirstCodecConfigId);
   const CodecConfigObu* expected_codec_config_obu = &iter->second;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      expected_audio_element_with_data_map;
-  expected_audio_element_with_data_map.emplace(
-      kFirstAudioElementId,
-      AudioElementWithData{
-          .obu = AudioElementObu(
-              ObuHeader(), kFirstAudioElementId,
-              AudioElementObu::AudioElementType::kAudioElementChannelBased,
-              /*reserved=*/0, kFirstCodecConfigId),
-          .codec_config = expected_codec_config_obu,
-          .substream_id_to_labels = {},
-          .label_to_output_gain = {},
-          .channel_numbers_for_layers = {}});
-  EXPECT_EQ(expected_audio_element_with_data_map,
-            audio_element_with_data_map.value());
-}
 
-TEST(GenerateAudioElementWithData, MultipleAudioElementsWithOneCodecConfig) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementObu> audio_element_obus;
-  audio_element_obus.emplace(
-      kFirstAudioElementId,
-      AudioElementObu(
-          ObuHeader(), kFirstAudioElementId,
-          AudioElementObu::AudioElementType::kAudioElementChannelBased,
-          /*reserved=*/0, kFirstCodecConfigId));
-  audio_element_obus.emplace(
-      kSecondAudioElementId,
-      AudioElementObu(
-          ObuHeader(), kSecondAudioElementId,
-          AudioElementObu::AudioElementType::kAudioElementChannelBased,
-          /*reserved=*/0, kFirstCodecConfigId));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  codec_config_obus.emplace(
-      kFirstCodecConfigId,
-      CodecConfigObu(ObuHeader(), kFirstCodecConfigId, CodecConfig()));
-  absl::StatusOr<absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>
-      audio_element_with_data_map =
-          ObuWithDataGenerator::GenerateAudioElementsWithData(
-              codec_config_obus, audio_element_obus);
-  EXPECT_THAT(audio_element_with_data_map, IsOk());
-  EXPECT_EQ((*audio_element_with_data_map).size(), 2);
-
-  auto iter = codec_config_obus.find(kFirstCodecConfigId);
-  const CodecConfigObu* expected_codec_config_obu = &iter->second;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      expected_audio_element_with_data_map;
-  expected_audio_element_with_data_map.emplace(
-      kFirstAudioElementId,
-      AudioElementWithData{
-          .obu = AudioElementObu(
-              ObuHeader(), kFirstAudioElementId,
-              AudioElementObu::AudioElementType::kAudioElementChannelBased,
-              /*reserved=*/0, kFirstCodecConfigId),
-          .codec_config = expected_codec_config_obu,
-          .substream_id_to_labels{},
-          .label_to_output_gain{},
-          .channel_numbers_for_layers{}});
-  expected_audio_element_with_data_map.emplace(
-      kSecondAudioElementId,
-      AudioElementWithData{
-          .obu = AudioElementObu(
-              ObuHeader(), kSecondAudioElementId,
-              AudioElementObu::AudioElementType::kAudioElementChannelBased,
-              /*reserved=*/0, kFirstCodecConfigId),
-          .codec_config = expected_codec_config_obu,
-          .substream_id_to_labels = {},
-          .label_to_output_gain = {},
-          .channel_numbers_for_layers = {}});
-  EXPECT_EQ(expected_audio_element_with_data_map,
-            audio_element_with_data_map.value());
+  auto expected_obu = AudioElementObu::CreateForScalableChannelLayout(
+      ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kFirstCodecConfigId,
+      {kFirstSubstreamId}, kOneLayerStereoConfig);
+  ASSERT_THAT(expected_obu, IsOk());
+  EXPECT_EQ(*expected_obu, audio_element_with_data->obu);
+  EXPECT_EQ(audio_element_with_data->codec_config, expected_codec_config_obu);
+  EXPECT_THAT(audio_element_with_data->substream_id_to_labels,
+              UnorderedElementsAre(
+                  Pair(kFirstSubstreamId, ElementsAreArray({kL2, kR2}))));
+  EXPECT_TRUE(audio_element_with_data->label_to_output_gain.empty());
+  EXPECT_THAT(audio_element_with_data->channel_numbers_for_layers,
+              ElementsAre(ChannelNumbers{
+                  .surround = 2, .lfe = 0, .height = 0, .bottom = 0}));
 }
 
 TEST(GenerateAudioElementWithData, InvalidCodecConfigId) {
-  absl::flat_hash_map<DecodedUleb128, AudioElementObu> audio_element_obus;
-  audio_element_obus.emplace(
-      kFirstAudioElementId,
-      AudioElementObu(
-          ObuHeader(), kFirstAudioElementId,
-          AudioElementObu::AudioElementType::kAudioElementChannelBased,
-          /*reserved=*/0, kSecondCodecConfigId));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  codec_config_obus.emplace(
-      kFirstCodecConfigId,
-      CodecConfigObu(ObuHeader(), kFirstCodecConfigId, CodecConfig()));
-  absl::StatusOr<absl::flat_hash_map<DecodedUleb128, AudioElementWithData>>
-      audio_element_with_data_map =
-          ObuWithDataGenerator::GenerateAudioElementsWithData(
-              codec_config_obus, audio_element_obus);
-  EXPECT_FALSE(audio_element_with_data_map.ok());
+  auto obu = AudioElementObu::CreateForScalableChannelLayout(
+      ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kSecondCodecConfigId,
+      {kFirstSubstreamId}, kOneLayerStereoConfig);
+  ASSERT_THAT(obu, IsOk());
+  CodecConfigsById codec_config_obus;
+  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
+
+  EXPECT_THAT(ObuWithDataGenerator::GenerateAudioElementWithData(
+                  codec_config_obus, *obu),
+              Not(IsOk()));
 }
 
 // TODO(b/377772983): `ObuWithDataGenerator::GenerateAudioFrameWithData()` works
@@ -268,9 +206,10 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
     ASSERT_THAT(global_timing_module_, NotNull());
 
     // Set up the parameters manager.
-    parameters_manager_ =
-        std::make_unique<ParametersManager>(audio_elements_with_data_);
-    ASSERT_THAT(parameters_manager_->Initialize(), IsOk());
+    auto temp_parameters_manager =
+        ParametersManager::Create(audio_elements_with_data_);
+    ASSERT_THAT(temp_parameters_manager, IsOkAndHolds(NotNull()));
+    parameters_manager_ = *std::move(temp_parameters_manager);
   }
 
   void SetUpParameterBlockWithData(
@@ -288,27 +227,27 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
          i < recon_gain_values_vector.size() || i < dmixp_mode_vector.size();
          i++) {
       if (recon_gain_parameter_id.has_value()) {
-        parameter_block_obus.push_back(std::make_unique<ParameterBlockObu>(
-            ObuHeader(), *recon_gain_parameter_id,
+        parameter_block_obus.push_back(ParameterBlockObu::CreateMode0(
+            ObuHeader(),
             std::get<ReconGainParamDefinition>(
                 param_definition_variants_.at(*recon_gain_parameter_id))));
-        EXPECT_THAT(parameter_block_obus.back()->InitializeSubblocks(), IsOk());
+        ASSERT_THAT(parameter_block_obus.back(), NotNull());
 
         // Data specific to recon gain parameter blocks.
         auto recon_gain_info_parameter_data =
             std::make_unique<ReconGainInfoParameterData>();
         recon_gain_info_parameter_data->recon_gain_elements.push_back(
-            ReconGainElement{.recon_gain_flag = DecodedUleb128(1),
+            ReconGainElement{.recon_gain_flag = 1,
                              .recon_gain = recon_gain_values_vector[i]});
         parameter_block_obus.back()->subblocks_[0].param_data =
             std::move(recon_gain_info_parameter_data);
       }
       if (demixing_parameter_id.has_value()) {
-        parameter_block_obus.push_back(std::make_unique<ParameterBlockObu>(
-            ObuHeader(), *demixing_parameter_id,
+        parameter_block_obus.push_back(ParameterBlockObu::CreateMode0(
+            ObuHeader(),
             std::get<DemixingParamDefinition>(
                 param_definition_variants_.at(*demixing_parameter_id))));
-        EXPECT_THAT(parameter_block_obus.back()->InitializeSubblocks(), IsOk());
+        ASSERT_THAT(parameter_block_obus.back(), NotNull());
 
         // Data specific to demixing parameter blocks.
         auto demixing_parameter_data =
@@ -410,7 +349,7 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
     EXPECT_EQ(audio_frame_with_data.obu, expected_audio_frame_obu);
     EXPECT_EQ(audio_frame_with_data.start_timestamp, expected_start_timestamp);
     EXPECT_EQ(audio_frame_with_data.end_timestamp, expected_end_timestamp);
-    EXPECT_FALSE(audio_frame_with_data.pcm_samples.has_value());
+    EXPECT_FALSE(audio_frame_with_data.encoded_samples.has_value());
     EXPECT_EQ(audio_frame_with_data.audio_element_with_data,
               &audio_elements_with_data_.at(audio_element_id));
   }
@@ -431,7 +370,7 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
     const auto& recon_gain_element =
         recon_gain_info_parameter_data.recon_gain_elements[0];
     ASSERT_TRUE(recon_gain_element.has_value());
-    EXPECT_EQ(recon_gain_element->recon_gain_flag, DecodedUleb128(1));
+    EXPECT_EQ(recon_gain_element->recon_gain_flag, 1);
     EXPECT_THAT(recon_gain_element->recon_gain,
                 ElementsAreArray(expected_recon_gain_values));
   }
@@ -440,9 +379,8 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
   const std::vector<uint8_t> kAudioFrameData;
   const AudioFrameObu kFirstSubstreamAudioFrameObu;
   const AudioFrameObu kSecondSubstreamAudioFrameObu;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus_;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data_;
+  CodecConfigsById codec_config_obus_;
+  AudioElementsById audio_elements_with_data_;
 
   std::list<AudioFrameObu> audio_frame_obus_;
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
@@ -455,7 +393,8 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
   void FillCommonParamDefinition(DecodedUleb128 parameter_id,
                                  ParamDefinition& param_definition) {
     param_definition.parameter_id_ = parameter_id;
-    param_definition.param_definition_mode_ = 0;
+    param_definition.param_definition_mode_ =
+        ParamDefinition::kModeScheduleInParamDefinition;
     param_definition.duration_ = 8;
     param_definition.parameter_rate_ = 1;
     param_definition.InitializeSubblockDurations(1);
@@ -466,7 +405,6 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
                      AudioElementParam&& param) {
     auto& audio_element_obu =
         audio_elements_with_data_.at(kFirstAudioElementId).obu;
-    audio_element_obu.num_parameters_++;
     audio_element_obu.audio_element_params_.push_back(std::move(param));
     param_definition_variants_.emplace(parameter_id, param_definition_variant);
   }
@@ -801,15 +739,14 @@ TEST_F(GenerateAudioFrameWithDataTest, RejectMismatchingAudioElement) {
         ObuWithDataGenerator::GenerateAudioFrameWithData(
             audio_elements_with_data_.at(kFirstAudioElementId), audio_frame_obu,
             *global_timing_module_, *parameters_manager_);
-    EXPECT_FALSE(audio_frame_with_data.ok());
+    EXPECT_THAT(audio_frame_with_data, Not(IsOk()));
   }
 }
 
 TEST(GenerateParameterBlockWithData, ValidParameterBlock) {
   // Set up inputs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements_with_data;
   AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kFirstAudioElementId, kFirstCodecConfigId,
@@ -819,7 +756,9 @@ TEST(GenerateParameterBlockWithData, ValidParameterBlock) {
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       param_definition_variants;
   DemixingParamDefinition param_definition;
-  param_definition.param_definition_mode_ = 0;
+  param_definition.parameter_id_ = kFirstParameterId;
+  param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParamDefinition;
   param_definition.duration_ = static_cast<DecodedUleb128>(kDuration);
   param_definition.parameter_rate_ = 1;
   param_definition_variants.emplace(kFirstParameterId, param_definition);
@@ -827,8 +766,9 @@ TEST(GenerateParameterBlockWithData, ValidParameterBlock) {
       audio_elements_with_data, param_definition_variants);
   ASSERT_THAT(global_timing_module, NotNull());
   std::list<std::unique_ptr<ParameterBlockObu>> parameter_block_obus;
-  parameter_block_obus.push_back(std::make_unique<ParameterBlockObu>(
-      ObuHeader(), kFirstParameterId, param_definition));
+  parameter_block_obus.emplace_back(
+      ParameterBlockObu::CreateMode0(ObuHeader(), param_definition));
+  ASSERT_THAT(parameter_block_obus.back(), NotNull());
 
   // Call `GenerateParameterBlockWithData()` iteratively with one OBU at a time.
   auto start_timestamp = kStartTimestamp;
@@ -858,7 +798,7 @@ TEST(FinalizeScalableChannelLayoutConfig,
   const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
       {kSubstreamIds[0], {kL2, kR2}}};
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 2, .lfe = 0, .height = 0}};
+      {.surround = 2, .lfe = 0, .height = 0, .bottom = 0}};
 
   SubstreamIdLabelsMap output_substream_id_to_labels;
   LabelGainMap output_label_to_output_gain;
@@ -883,11 +823,11 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap output_label_to_output_gain;
   std::vector<ChannelNumbers> output_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kTooFewSubstreamIdsForOneLayerStereo, kOneLayerStereoConfig,
-                   output_substream_id_to_labels, output_label_to_output_gain,
-                   output_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  kTooFewSubstreamIdsForOneLayerStereo, kOneLayerStereoConfig,
+                  output_substream_id_to_labels, output_label_to_output_gain,
+                  output_channel_numbers_for_layer),
+              Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig,
@@ -899,18 +839,17 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap output_label_to_output_gain;
   std::vector<ChannelNumbers> output_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kTooManySubstreamIdsForOneLayerStereo, kOneLayerStereoConfig,
-                   output_substream_id_to_labels, output_label_to_output_gain,
-                   output_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  kTooManySubstreamIdsForOneLayerStereo, kOneLayerStereoConfig,
+                  output_substream_id_to_labels, output_label_to_output_gain,
+                  output_channel_numbers_for_layer),
+              Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig, InvalidWhenSubstreamIdsAreNotUnique) {
   const std::vector<DecodedUleb128> kNonUniqueSubstreamIds = {1, 2, 99, 99};
 
   const ScalableChannelLayoutConfig k3_1_2Config{
-      .num_layers = 1,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout3_1_2_ch,
            .output_gain_is_present_flag = false,
@@ -920,11 +859,11 @@ TEST(FinalizeScalableChannelLayoutConfig, InvalidWhenSubstreamIdsAreNotUnique) {
   LabelGainMap output_label_to_output_gain;
   std::vector<ChannelNumbers> output_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kNonUniqueSubstreamIds, k3_1_2Config,
-                   output_substream_id_to_labels, output_label_to_output_gain,
-                   output_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(
+      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+          kNonUniqueSubstreamIds, k3_1_2Config, output_substream_id_to_labels,
+          output_label_to_output_gain, output_channel_numbers_for_layer),
+      Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig,
@@ -933,7 +872,6 @@ TEST(FinalizeScalableChannelLayoutConfig,
   const std::vector<DecodedUleb128> kSubstreamIds = {0};
   const ScalableChannelLayoutConfig
       kInvalidOneLayerStereoWithoutCoupledSubstreams{
-          .num_layers = 1,
           .channel_audio_layer_configs = {
               {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
                .output_gain_is_present_flag = false,
@@ -943,12 +881,11 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap unused_label_to_output_gain;
   std::vector<ChannelNumbers> unused_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kSubstreamIds,
-                   kInvalidOneLayerStereoWithoutCoupledSubstreams,
-                   unused_substream_id_to_labels, unused_label_to_output_gain,
-                   unused_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  kSubstreamIds, kInvalidOneLayerStereoWithoutCoupledSubstreams,
+                  unused_substream_id_to_labels, unused_label_to_output_gain,
+                  unused_channel_numbers_for_layer),
+              Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig,
@@ -957,7 +894,6 @@ TEST(FinalizeScalableChannelLayoutConfig,
   const std::vector<DecodedUleb128> kSubstreamIds = {0};
   const ScalableChannelLayoutConfig
       kInvalidOneLayerStereoWithoutCoupledSubstreams{
-          .num_layers = 1,
           .channel_audio_layer_configs = {
               {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
                .output_gain_is_present_flag = false,
@@ -968,12 +904,11 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap unused_label_to_output_gain;
   std::vector<ChannelNumbers> unused_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kSubstreamIds,
-                   kInvalidOneLayerStereoWithoutCoupledSubstreams,
-                   unused_substream_id_to_labels, unused_label_to_output_gain,
-                   unused_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  kSubstreamIds, kInvalidOneLayerStereoWithoutCoupledSubstreams,
+                  unused_substream_id_to_labels, unused_label_to_output_gain,
+                  unused_channel_numbers_for_layer),
+              Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig,
@@ -982,10 +917,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
   const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {{0, {kMono}},
                                                              {1, {kL2}}};
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 1, .lfe = 0, .height = 0},
-      {.surround = 2, .lfe = 0, .height = 0}};
+      {.surround = 1, .lfe = 0, .height = 0, .bottom = 0},
+      {.surround = 2, .lfe = 0, .height = 0, .bottom = 0}};
   const ScalableChannelLayoutConfig kTwoLayerMonoStereoConfig{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutMono,
            .output_gain_is_present_flag = false,
@@ -1015,7 +949,6 @@ TEST(FinalizeScalableChannelLayoutConfig,
      InvalidWhenSubsequenceLayersAreLower) {
   const std::vector<DecodedUleb128> kSubstreamIds = {0, 1};
   const ScalableChannelLayoutConfig kInvalidWithMonoLayerAfterStereo{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
            .output_gain_is_present_flag = false,
@@ -1030,11 +963,11 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap unused_label_to_output_gain;
   std::vector<ChannelNumbers> unused_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kSubstreamIds, kInvalidWithMonoLayerAfterStereo,
-                   unused_substream_id_to_labels, unused_label_to_output_gain,
-                   unused_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  kSubstreamIds, kInvalidWithMonoLayerAfterStereo,
+                  unused_substream_id_to_labels, unused_label_to_output_gain,
+                  unused_channel_numbers_for_layer),
+              Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig, FillsOutputGainMap) {
@@ -1042,10 +975,9 @@ TEST(FinalizeScalableChannelLayoutConfig, FillsOutputGainMap) {
   const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {{0, {kMono}},
                                                              {1, {kL2}}};
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 1, .lfe = 0, .height = 0},
-      {.surround = 2, .lfe = 0, .height = 0}};
+      {.surround = 1, .lfe = 0, .height = 0, .bottom = 0},
+      {.surround = 2, .lfe = 0, .height = 0, .bottom = 0}};
   const ScalableChannelLayoutConfig kTwoLayerStereoConfig{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutMono,
            .output_gain_is_present_flag = false,
@@ -1085,10 +1017,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
       {3, {kLFE}},
   };
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 2, .lfe = 0, .height = 0},
-      {.surround = 3, .lfe = 1, .height = 2}};
+      {.surround = 2, .lfe = 0, .height = 0, .bottom = 0},
+      {.surround = 3, .lfe = 1, .height = 2, .bottom = 0}};
   const ScalableChannelLayoutConfig kTwoLayerStereo3_1_2Config{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
            .output_gain_is_present_flag = false,
@@ -1122,10 +1053,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
       {303, {kLFE}},     {514, {kL5, kR5}},
   };
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 3, .lfe = 1, .height = 2},
-      {.surround = 5, .lfe = 1, .height = 2}};
+      {.surround = 3, .lfe = 1, .height = 2, .bottom = 0},
+      {.surround = 5, .lfe = 1, .height = 2, .bottom = 0}};
   const ScalableChannelLayoutConfig kTwoLayer3_1_2_and_5_1_2Config{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout3_1_2_ch,
            .output_gain_is_present_flag = false,
@@ -1159,10 +1089,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
       {503, {kLFE}},     {704, {kLss7, kRss7}},
   };
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 5, .lfe = 1, .height = 0},
-      {.surround = 7, .lfe = 1, .height = 0}};
+      {.surround = 5, .lfe = 1, .height = 0, .bottom = 0},
+      {.surround = 7, .lfe = 1, .height = 0, .bottom = 0}};
   const ScalableChannelLayoutConfig kTwoLayer5_1_0_and_7_1_0Config{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout5_1_ch,
            .output_gain_is_present_flag = false,
@@ -1197,10 +1126,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
 
   const LabelGainMap kExpectedLabelToOutputGain = {};
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 5, .lfe = 1, .height = 4}};
+      {.surround = 5, .lfe = 1, .height = 4, .bottom = 0}};
   const std::vector<DecodedUleb128> kAudioSubstreamIds = kSubstreamIds;
   const ScalableChannelLayoutConfig kOneLayer5_1_4Config{
-      .num_layers = 1,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout5_1_4_ch,
            .output_gain_is_present_flag = false,
@@ -1230,10 +1158,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
       {523, {kCentre}},  {524, {kLFE}},       {540, {kLtf4, kRtf4}},
   };
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 5, .lfe = 1, .height = 2},
-      {.surround = 5, .lfe = 1, .height = 4}};
+      {.surround = 5, .lfe = 1, .height = 2, .bottom = 0},
+      {.surround = 5, .lfe = 1, .height = 4, .bottom = 0}};
   const ScalableChannelLayoutConfig kTwoLayer5_1_2_and_5_1_4Config{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout5_1_2_ch,
            .output_gain_is_present_flag = false,
@@ -1269,10 +1196,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
       {741, {kLtb4, kRtb4}},
   };
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 7, .lfe = 1, .height = 0},
-      {.surround = 7, .lfe = 1, .height = 4}};
+      {.surround = 7, .lfe = 1, .height = 0, .bottom = 0},
+      {.surround = 7, .lfe = 1, .height = 4, .bottom = 0}};
   const ScalableChannelLayoutConfig kTwoLayer7_1_0_and_7_1_4Config{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout7_1_ch,
            .output_gain_is_present_flag = false,
@@ -1280,7 +1206,6 @@ TEST(FinalizeScalableChannelLayoutConfig,
            .coupled_substream_count = 3},
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout7_1_4_ch,
            .output_gain_is_present_flag = false,
-
            .substream_count = 2,
            .coupled_substream_count = 2},
       }};
@@ -1307,10 +1232,9 @@ TEST(FinalizeScalableChannelLayoutConfig,
       {3, {kLtf4, kRtf4}}, {2, {kLtb4, kRtb4}}, {1, {kCentre}},
       {0, {kLFE}}};
   const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 7, .lfe = 1, .height = 4}};
+      {.surround = 7, .lfe = 1, .height = 4, .bottom = 0}};
   const std::vector<DecodedUleb128> kAudioSubstreamIds = kSubstreamIds;
   const ScalableChannelLayoutConfig kOneLayer7_1_4Config{
-      .num_layers = 1,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout7_1_4_ch,
            .output_gain_is_present_flag = false,
@@ -1334,7 +1258,6 @@ TEST(FinalizeScalableChannelLayoutConfig,
 TEST(FinalizeScalableChannelLayoutConfig, InvalidWithReservedLayout14) {
   const std::vector<DecodedUleb128> kSubstreamIds = {0};
   const ScalableChannelLayoutConfig kOneLayerReserved14Layout{
-      .num_layers = 1,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutReserved14,
            .output_gain_is_present_flag = false,
@@ -1344,329 +1267,444 @@ TEST(FinalizeScalableChannelLayoutConfig, InvalidWithReservedLayout14) {
   LabelGainMap unused_label_to_output_gain;
   std::vector<ChannelNumbers> unused_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kSubstreamIds, kOneLayerReserved14Layout,
-                   unused_substream_id_to_labels, unused_label_to_output_gain,
-                   unused_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  kSubstreamIds, kOneLayerReserved14Layout,
+                  unused_substream_id_to_labels, unused_label_to_output_gain,
+                  unused_channel_numbers_for_layer),
+              Not(IsOk()));
 }
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutLFE) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {{0, {kLFE}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 0, .lfe = 1, .height = 0}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0};
-  const ScalableChannelLayoutConfig kLFELayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 1,
-           .coupled_substream_count = 0,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutLFE}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
-
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kLFELayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
-
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
-
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutStereoS) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {{0, {kLs5, kRs5}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 2, .lfe = 0, .height = 0}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0};
-  const ScalableChannelLayoutConfig kStereoSSLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 1,
-           .coupled_substream_count = 1,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutStereoS}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
-
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kStereoSSLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
-
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
-
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutStereoSS) {
+TEST(FinalizeObjectsConfig, FillsLabelsForOneObject) {
+  DecodedUleb128 kSubstreamId = 100;
   const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
-      {0, {kLss7, kRss7}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 2, .lfe = 0, .height = 0}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0};
-  const ScalableChannelLayoutConfig kStereoSSLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 1,
-           .coupled_substream_count = 1,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutStereoSS}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
+      {kSubstreamId, {kObjectChannel0}}};
+  auto objects_config = ObjectsConfig::Create(1, {});
 
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kStereoSSLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
+  SubstreamIdLabelsMap output_substream_id_to_labels;
+  const auto obu = AudioElementObu::CreateForObjects(
+      ObuHeader(), kFirstAudioElementId,
+      /*reserved=*/0, kFirstCodecConfigId, kSubstreamId, *objects_config);
+  ASSERT_THAT(obu, IsOk());
+
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeObjectsConfig(
+                  *obu, output_substream_id_to_labels),
+              IsOk());
 
   EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
 }
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutStereoTf) {
+TEST(FinalizeObjectsConfig, FillsLabelsForTwoObjects) {
+  DecodedUleb128 kSubstreamId = 100;
   const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
-      {0, {kLtf4, kRtf4}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 0, .lfe = 0, .height = 2}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0};
-  const ScalableChannelLayoutConfig kStereoTfLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 1,
-           .coupled_substream_count = 1,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutStereoTF}}};
+      {kSubstreamId, {kObjectChannel0, kObjectChannel1}}};
+  auto objects_config = ObjectsConfig::Create(2, {});
+
+  SubstreamIdLabelsMap output_substream_id_to_labels;
+  const auto obu = AudioElementObu::CreateForObjects(
+      ObuHeader(), kFirstAudioElementId,
+      /*reserved=*/0, kFirstCodecConfigId, kSubstreamId, *objects_config);
+  ASSERT_THAT(obu, IsOk());
+
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeObjectsConfig(
+                  *obu, output_substream_id_to_labels),
+              IsOk());
+
+  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
+}
+
+TEST(FinalizeObjectsConfig, FailsForInvalidNumberOfSubstreams) {
+  DecodedUleb128 kSubstreamId = 100;
+  auto objects_config = ObjectsConfig::Create(2, {});
+
+  auto obu = AudioElementObu::CreateForObjects(
+      ObuHeader(), kFirstAudioElementId,
+      /*reserved=*/0, kFirstCodecConfigId, kSubstreamId, *objects_config);
+  ASSERT_THAT(obu, IsOk());
+  obu->audio_substream_ids_.push_back(kSubstreamId + 1);
+
+  SubstreamIdLabelsMap output_substream_id_to_labels;
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeObjectsConfig(
+                  *obu, output_substream_id_to_labels),
+              Not(IsOk()));
+}
+
+TEST(FinalizeObjectsConfig, NonObjectBasedAudioElementIsInvalid) {
+  const std::vector<DecodedUleb128> kSubstreamIds = {99};
+  SubstreamIdLabelsMap output_substream_id_to_labels;
+  auto obu = AudioElementObu::CreateForScalableChannelLayout(
+      ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kFirstCodecConfigId,
+      kSubstreamIds, kOneLayerStereoConfig);
+  ASSERT_THAT(obu, IsOk());
+
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeObjectsConfig(
+                  *obu, output_substream_id_to_labels),
+              Not(IsOk()));
+}
+
+struct ExpandedLayoutTestCase {
+  std::vector<DecodedUleb128> substream_ids;
+  ScalableChannelLayoutConfig scalable_channel_layout_config;
+
+  SubstreamIdLabelsMap expected_substream_id_to_labels;
+  std::vector<ChannelNumbers> expected_channel_numbers_for_layer;
+};
+
+using FinalizeScalableChannelLayoutConfigExpandedLayoutTest =
+    testing::TestWithParam<ExpandedLayoutTestCase>;
+
+TEST_P(FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+       FillsExpectedOutput) {
+  const auto& test_case = GetParam();
   SubstreamIdLabelsMap output_substream_id_to_labels;
   LabelGainMap output_label_to_output_gain;
   std::vector<ChannelNumbers> output_channel_numbers_for_layer;
 
   EXPECT_THAT(
       ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kStereoTfLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
+          test_case.substream_ids, test_case.scalable_channel_layout_config,
+          output_substream_id_to_labels, output_label_to_output_gain,
+          output_channel_numbers_for_layer),
       IsOk());
 
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
+  EXPECT_EQ(output_substream_id_to_labels,
+            test_case.expected_substream_id_to_labels);
   EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
+  EXPECT_EQ(output_channel_numbers_for_layer,
+            test_case.expected_channel_numbers_for_layer);
 }
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutStereoTB) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
-      {0, {kLtb4, kRtb4}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 0, .lfe = 0, .height = 2}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0};
-  const ScalableChannelLayoutConfig kStereoTBLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 1,
-           .coupled_substream_count = 1,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutStereoTB}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
+INSTANTIATE_TEST_SUITE_P(
+    LFE, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 1,
+                   .coupled_substream_count = 0,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutLFE}}},
+        .expected_substream_id_to_labels = {{0, {kLFE}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 1, .height = 0, .bottom = 0}}}));
 
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kStereoTBLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
+INSTANTIATE_TEST_SUITE_P(
+    StereoS, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 1,
+                   .coupled_substream_count = 1,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutStereoS}}},
+        .expected_substream_id_to_labels = {{0, {kLs5, kRs5}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 2, .lfe = 0, .height = 0, .bottom = 0}}}));
 
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
+INSTANTIATE_TEST_SUITE_P(
+    StereoSS, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 1,
+                   .coupled_substream_count = 1,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutStereoSS}}},
+        .expected_substream_id_to_labels = {{0, {kLss7, kRss7}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 2, .lfe = 0, .height = 0, .bottom = 0}}}));
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutTop4Ch) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
-      {0, {kLtf4, kRtf4}}, {1, {kLtb4, kRtb4}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 0, .lfe = 0, .height = 4}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0, 1};
-  const ScalableChannelLayoutConfig kTop4ChLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 2,
-           .coupled_substream_count = 2,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutTop4Ch}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
+INSTANTIATE_TEST_SUITE_P(
+    StereoTf, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 1,
+                   .coupled_substream_count = 1,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutStereoTF}}},
+        .expected_substream_id_to_labels = {{0, {kLtf4, kRtf4}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 2, .bottom = 0}}}));
 
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kTop4ChLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
+INSTANTIATE_TEST_SUITE_P(
+    StereoTB, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 1,
+                   .coupled_substream_count = 1,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutStereoTB}}},
+        .expected_substream_id_to_labels = {{0, {kLtb4, kRtb4}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 2, .bottom = 0}}}));
 
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
+INSTANTIATE_TEST_SUITE_P(
+    Top4Ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 2,
+                   .coupled_substream_count = 2,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutTop4Ch}}},
+        .expected_substream_id_to_labels = {{0, {kLtf4, kRtf4}},
+                                            {1, {kLtb4, kRtb4}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 4, .bottom = 0}}}));
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayout3_0_Ch) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {{0, {kL7, kR7}},
-                                                             {1, {kCentre}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 3, .lfe = 0, .height = 0}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0, 1};
-  const ScalableChannelLayoutConfig k3_0_ChLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 2,
-           .coupled_substream_count = 1,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayout3_0_ch}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
+INSTANTIATE_TEST_SUITE_P(
+    Layout3_0_ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 2,
+                   .coupled_substream_count = 1,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayout3_0_ch}}},
+        .expected_substream_id_to_labels = {{0, {kL7, kR7}}, {1, {kCentre}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 3, .lfe = 0, .height = 0, .bottom = 0}}}));
 
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, k3_0_ChLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
+INSTANTIATE_TEST_SUITE_P(
+    Layout9_1_6, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1, 2, 3, 4, 5, 6, 7, 8},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 9,
+                   .coupled_substream_count = 7,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayout9_1_6_ch}}},
+        .expected_substream_id_to_labels = {{0, {kFLc, kFRc}},
+                                            {1, {kFL, kFR}},
+                                            {2, {kSiL, kSiR}},
+                                            {3, {kBL, kBR}},
+                                            {4, {kTpFL, kTpFR}},
+                                            {5, {kTpSiL, kTpSiR}},
+                                            {6, {kTpBL, kTpBR}},
+                                            {7, {kFC}},
+                                            {8, {kLFE}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 9, .lfe = 1, .height = 6, .bottom = 0}}}));
 
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
+INSTANTIATE_TEST_SUITE_P(
+    StereoTpSi, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 1,
+                   .coupled_substream_count = 1,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutStereoTpSi}}},
+        .expected_substream_id_to_labels = {{0, {kTpSiL, kTpSiR}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 2, .bottom = 0}}}));
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayout9_1_6) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
-      {0, {kFLc, kFRc}},   {1, {kFL, kFR}},     {2, {kSiL, kSiR}},
-      {3, {kBL, kBR}},     {4, {kTpFL, kTpFR}}, {5, {kTpSiL, kTpSiR}},
-      {6, {kTpBL, kTpBR}}, {7, {kFC}},          {8, {kLFE}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 9, .lfe = 1, .height = 6}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0, 1, 2, 3, 4, 5, 6, 7, 8};
-  const ScalableChannelLayoutConfig k9_1_6Layout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 9,
-           .coupled_substream_count = 7,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayout9_1_6_ch}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
+INSTANTIATE_TEST_SUITE_P(
+    Top6Ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1, 2},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 3,
+                   .coupled_substream_count = 3,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutTop6Ch}}},
+        .expected_substream_id_to_labels = {{0, {kTpFL, kTpFR}},
+                                            {1, {kTpSiL, kTpSiR}},
+                                            {2, {kTpBL, kTpBR}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 6, .bottom = 0}}}));
 
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, k9_1_6Layout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
+INSTANTIATE_TEST_SUITE_P(
+    Layout10_2_9_3, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 16,
+                   .coupled_substream_count = 8,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayout10_2_9_3}}},
+        .expected_substream_id_to_labels = {{0, {kFLc, kFRc}},
+                                            {1, {kFL, kFR}},
+                                            {2, {kSiL, kSiR}},
+                                            {3, {kBL, kBR}},
+                                            {4, {kTpFL, kTpFR}},
+                                            {5, {kTpSiL, kTpSiR}},
+                                            {6, {kTpBL, kTpBR}},
+                                            {7, {kBtFL, kBtFR}},
+                                            {8, {kFC}},
+                                            {9, {kBC}},
+                                            {10, {kTpFC}},
+                                            {11, {kTpC}},
+                                            {12, {kTpBC}},
+                                            {13, {kBtFC}},
+                                            {14, {kLFE}},
+                                            {15, {kLFE2}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 10, .lfe = 2, .height = 9, .bottom = 3}}}));
 
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
+INSTANTIATE_TEST_SUITE_P(
+    LfePair, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 2,
+                   .coupled_substream_count = 0,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutLfePair}}},
+        .expected_substream_id_to_labels = {{0, {kLFE}}, {1, {kLFE2}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 2, .height = 0, .bottom = 0}}}));
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutStereoTpSi) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
-      {0, {kTpSiL, kTpSiR}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 0, .lfe = 0, .height = 2}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0};
-  const ScalableChannelLayoutConfig kTpSiLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 1,
-           .coupled_substream_count = 1,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutStereoTpSi}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
+INSTANTIATE_TEST_SUITE_P(
+    Bottom3Ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 2,
+                   .coupled_substream_count = 1,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutBottom3Ch}}},
+        .expected_substream_id_to_labels = {{0, {kBtFL, kBtFR}}, {1, {kBtFC}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 0, .bottom = 3}}}));
 
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kTpSiLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
+INSTANTIATE_TEST_SUITE_P(
+    Layout7_1_5_4Ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 10,
+                   .coupled_substream_count = 7,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayout7_1_5_4Ch}}},
+        .expected_substream_id_to_labels = {{0, {kL7, kR7}},
+                                            {1, {kLss7, kRss7}},
+                                            {2, {kLrs7, kRrs7}},
+                                            {3, {kLtf4, kRtf4}},
+                                            {4, {kLtb4, kRtb4}},
+                                            {5, {kBtFL, kBtFR}},
+                                            {6, {kBtBL, kBtBR}},
+                                            {7, {kCentre}},
+                                            {8, {kTpC}},
+                                            {9, {kLFE}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 7, .lfe = 1, .height = 5, .bottom = 4}}}));
 
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
+INSTANTIATE_TEST_SUITE_P(
+    Bottom4Ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 2,
+                   .coupled_substream_count = 2,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutBottom4Ch}}},
+        .expected_substream_id_to_labels = {{0, {kBtFL, kBtFR}},
+                                            {1, {kBtBL, kBtBR}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 0, .bottom = 4}}}));
 
-TEST(FinalizeScalableChannelLayoutConfig,
-     FillsExpectedOutputForExpandedLoudspeakerLayoutTop6_Ch) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
-      {0, {kTpFL, kTpFR}}, {1, {kTpSiL, kTpSiR}}, {2, {kTpBL, kTpBR}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 0, .lfe = 0, .height = 6}};
-  const std::vector<DecodedUleb128> kSubstreamIds = {0, 1, 2};
-  const ScalableChannelLayoutConfig kTop6ChLayout{
-      .num_layers = 1,
-      .channel_audio_layer_configs = {
-          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
-           .output_gain_is_present_flag = false,
-           .substream_count = 3,
-           .coupled_substream_count = 3,
-           .expanded_loudspeaker_layout =
-               ChannelAudioLayerConfig::kExpandedLayoutTop6Ch}}};
-  SubstreamIdLabelsMap output_substream_id_to_labels;
-  LabelGainMap output_label_to_output_gain;
-  std::vector<ChannelNumbers> output_channel_numbers_for_layer;
+INSTANTIATE_TEST_SUITE_P(
+    Top1Ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 1,
+                   .coupled_substream_count = 0,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutTop1Ch}}},
+        .expected_substream_id_to_labels = {{0, {kTpC}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 1, .bottom = 0}}}));
 
-  EXPECT_THAT(
-      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-          kSubstreamIds, kTop6ChLayout, output_substream_id_to_labels,
-          output_label_to_output_gain, output_channel_numbers_for_layer),
-      IsOk());
-
-  EXPECT_EQ(output_substream_id_to_labels, kExpectedSubstreamIdToLabels);
-  EXPECT_TRUE(output_label_to_output_gain.empty());
-  EXPECT_EQ(output_channel_numbers_for_layer, kExpectedChannelNumbersForLayer);
-}
+INSTANTIATE_TEST_SUITE_P(
+    Top5Ch, FinalizeScalableChannelLayoutConfigExpandedLayoutTest,
+    Values(ExpandedLayoutTestCase{
+        .substream_ids = {0, 1, 2},
+        .scalable_channel_layout_config =
+            {.channel_audio_layer_configs =
+                 {{.loudspeaker_layout =
+                       ChannelAudioLayerConfig::kLayoutExpanded,
+                   .output_gain_is_present_flag = false,
+                   .substream_count = 3,
+                   .coupled_substream_count = 2,
+                   .expanded_loudspeaker_layout =
+                       ChannelAudioLayerConfig::kExpandedLayoutTop5Ch}}},
+        .expected_substream_id_to_labels = {{0, {kLtf4, kRtf4}},
+                                            {1, {kLtb4, kRtb4}},
+                                            {2, {kTpC}}},
+        .expected_channel_numbers_for_layer = {
+            {.surround = 0, .lfe = 0, .height = 5, .bottom = 0}}}));
 
 TEST(FinalizeScalableChannelLayoutConfig,
      InvalidWhenThereAreTwoLayersWithExpandedLoudspeakerLayout) {
   const std::vector<DecodedUleb128> kSubstreamIds = {0, 1};
   const ScalableChannelLayoutConfig
       kInvalidWithFirstLayerExpandedAndAnotherSecondLayer{
-          .num_layers = 2,
           .channel_audio_layer_configs = {
               {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
                .output_gain_is_present_flag = false,
@@ -1682,19 +1720,18 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap unused_label_to_output_gain;
   std::vector<ChannelNumbers> unused_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kSubstreamIds,
-                   kInvalidWithFirstLayerExpandedAndAnotherSecondLayer,
-                   unused_substream_id_to_labels, unused_label_to_output_gain,
-                   unused_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(
+      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+          kSubstreamIds, kInvalidWithFirstLayerExpandedAndAnotherSecondLayer,
+          unused_substream_id_to_labels, unused_label_to_output_gain,
+          unused_channel_numbers_for_layer),
+      Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig,
      InvalidWhenSecondLayerIsExpandedLayout) {
   const std::vector<DecodedUleb128> kSubstreamIds = {0, 1};
   const ScalableChannelLayoutConfig kInvalidWithSecondLayerExpandedLayout{
-      .num_layers = 2,
       .channel_audio_layer_configs = {
           {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
            .output_gain_is_present_flag = false,
@@ -1710,11 +1747,11 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap unused_label_to_output_gain;
   std::vector<ChannelNumbers> unused_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kSubstreamIds, kInvalidWithSecondLayerExpandedLayout,
-                   unused_substream_id_to_labels, unused_label_to_output_gain,
-                   unused_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  kSubstreamIds, kInvalidWithSecondLayerExpandedLayout,
+                  unused_substream_id_to_labels, unused_label_to_output_gain,
+                  unused_channel_numbers_for_layer),
+              Not(IsOk()));
 }
 
 TEST(FinalizeScalableChannelLayoutConfig,
@@ -1722,7 +1759,6 @@ TEST(FinalizeScalableChannelLayoutConfig,
   const std::vector<DecodedUleb128> kSubstreamIds = {0, 1, 2, 3, 4, 5, 6, 7, 8};
   const ScalableChannelLayoutConfig
       kInvaliWithInconsistentExpandedLoudspeakerLayout{
-          .num_layers = 1,
           .channel_audio_layer_configs = {
               {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutExpanded,
                .output_gain_is_present_flag = false,
@@ -1733,12 +1769,12 @@ TEST(FinalizeScalableChannelLayoutConfig,
   LabelGainMap unused_label_to_output_gain;
   std::vector<ChannelNumbers> unused_channel_numbers_for_layer;
 
-  EXPECT_FALSE(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                   kSubstreamIds,
-                   kInvaliWithInconsistentExpandedLoudspeakerLayout,
-                   unused_substream_id_to_labels, unused_label_to_output_gain,
-                   unused_channel_numbers_for_layer)
-                   .ok());
+  EXPECT_THAT(
+      ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+          kSubstreamIds, kInvaliWithInconsistentExpandedLoudspeakerLayout,
+          unused_substream_id_to_labels, unused_label_to_output_gain,
+          unused_channel_numbers_for_layer),
+      Not(IsOk()));
 }
 
 }  // namespace

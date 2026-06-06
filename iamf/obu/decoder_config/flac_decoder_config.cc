@@ -11,11 +11,15 @@
  */
 #include "iamf/obu/decoder_config/flac_decoder_config.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <variant>
 #include <vector>
 
-#include "absl/log/log.h"
+#include "absl/base/no_destructor.h"
+#include "absl/container/flat_hash_set.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
@@ -27,6 +31,9 @@
 namespace iamf_tools {
 
 namespace {
+
+using ::absl::MakeConstSpan;
+using ::absl::MakeSpan;
 
 absl::Status GetStreamInfo(const FlacDecoderConfig& decoder_config,
                            const FlacMetaBlockStreamInfo** stream_info) {
@@ -46,17 +53,30 @@ absl::Status GetStreamInfo(const FlacDecoderConfig& decoder_config,
 using StrictCons = FlacStreamInfoStrictConstraints;
 
 absl::Status ValidateSampleRate(uint32_t sample_rate) {
-  return ValidateInRange(
-      sample_rate, {StrictCons::kMinSampleRate, StrictCons::kMaxSampleRate},
-      "sample_rate");
+  // SHALL be set to one of the common sample rates indicated by 0b0001 to
+  // 0b1011 in 9.1.2. Sample Rate Bits of [RFC-9639].
+  //
+  // Set is arranged in the order as listed in the related RFC.
+  static const absl::NoDestructor<absl::flat_hash_set<uint32_t>>
+      kAllowedSampleRates({88200, 176400, 192000, 8000, 16000, 22050, 24000,
+                           32000, 44100, 48000, 96000});
+  if (kAllowedSampleRates->contains(sample_rate)) {
+    return absl::OkStatus();
+  }
+  return absl::InvalidArgumentError(
+      absl::StrCat("Invalid sample rate: ", sample_rate));
 }
 
-absl::Status ValidateBitsPerSample(uint8_t bits_per_sample) {
-  // Validate restrictions from the FLAC specification.
-  return ValidateInRange(
-      bits_per_sample,
-      {StrictCons::kMinBitsPerSample, StrictCons::kMaxBitsPerSample},
-      "bits_per_sample");
+absl::Status ValidateBitsPerSample(uint8_t raw_bits_per_sample) {
+  // SHALL be set to one of 15, 23 or 31, corresponding to 16, 24 or 32 bits
+  // respectively.
+  static const absl::NoDestructor<absl::flat_hash_set<uint8_t>>
+      kAllowedBitsPerSample({15, 23, 31});
+  if (kAllowedBitsPerSample->contains(raw_bits_per_sample)) {
+    return absl::OkStatus();
+  }
+  return absl::InvalidArgumentError(
+      absl::StrCat("Invalid bits per sample: ", raw_bits_per_sample));
 }
 
 absl::Status ValidateTotalSamplesInStream(uint64_t total_samples_in_stream) {
@@ -73,19 +93,6 @@ absl::Status ValidateTotalSamplesInStream(uint64_t total_samples_in_stream) {
 // that are not valid, some restrictions are relaxed.
 absl::Status ValidateDecodingRestrictions(
     uint32_t num_samples_per_frame, const FlacDecoderConfig& decoder_config) {
-  for (int i = 0; i < decoder_config.metadata_blocks_.size(); i++) {
-    const bool last_metadata_block_flag =
-        decoder_config.metadata_blocks_[i].header.last_metadata_block_flag;
-
-    const bool last_block = (i == decoder_config.metadata_blocks_.size() - 1);
-
-    if (last_metadata_block_flag != last_block) {
-      return absl::InvalidArgumentError(
-          "There MUST be exactly one FLAC metadata block with "
-          "`last_metadata_block_flag == true` and it MUST be the final block.");
-    }
-  }
-
   const FlacMetaBlockStreamInfo* stream_info;
   RETURN_IF_NOT_OK(GetStreamInfo(decoder_config, &stream_info));
 
@@ -154,25 +161,28 @@ absl::Status WriteStreamInfo(const FlacMetaBlockStreamInfo& stream_info,
   RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(stream_info.bits_per_sample, 5));
   RETURN_IF_NOT_OK(
       wb.WriteUnsignedLiteral64(stream_info.total_samples_in_stream, 36));
-  RETURN_IF_NOT_OK(
-      wb.WriteUint8Span(absl::MakeConstSpan(stream_info.md5_signature)));
+  RETURN_IF_NOT_OK(wb.WriteUint8Span(MakeConstSpan(stream_info.md5_signature)));
   return absl::OkStatus();
 }
 
 void PrintStreamInfo(const FlacMetaBlockStreamInfo& stream_info) {
-  LOG(INFO) << "      metadata_block(stream_info):";
+  ABSL_VLOG(1) << "      metadata_block(stream_info):";
 
-  LOG(INFO) << "        minimum_block_size= " << stream_info.minimum_block_size;
-  LOG(INFO) << "        maximum_block_size= " << stream_info.maximum_block_size;
-  LOG(INFO) << "        minimum_frame_size= " << stream_info.minimum_frame_size;
-  LOG(INFO) << "        maximum_frame_size= " << stream_info.maximum_frame_size;
-  LOG(INFO) << "        sample_rate= " << stream_info.sample_rate;
-  LOG(INFO) << "        number_of_channels= "
-            << absl::StrCat(stream_info.number_of_channels);
-  LOG(INFO) << "        bits_per_sample= "
-            << absl::StrCat(stream_info.bits_per_sample);
-  LOG(INFO) << "        total_samples_in_stream= "
-            << stream_info.total_samples_in_stream;
+  ABSL_VLOG(1) << "        minimum_block_size= "
+               << stream_info.minimum_block_size;
+  ABSL_VLOG(1) << "        maximum_block_size= "
+               << stream_info.maximum_block_size;
+  ABSL_VLOG(1) << "        minimum_frame_size= "
+               << stream_info.minimum_frame_size;
+  ABSL_VLOG(1) << "        maximum_frame_size= "
+               << stream_info.maximum_frame_size;
+  ABSL_VLOG(1) << "        sample_rate= " << stream_info.sample_rate;
+  ABSL_VLOG(1) << "        number_of_channels= "
+               << absl::StrCat(stream_info.number_of_channels);
+  ABSL_VLOG(1) << "        bits_per_sample= "
+               << absl::StrCat(stream_info.bits_per_sample);
+  ABSL_VLOG(1) << "        total_samples_in_stream= "
+               << stream_info.total_samples_in_stream;
 }
 
 absl::Status ReadStreamInfo(FlacMetaBlockStreamInfo& stream_info,
@@ -198,33 +208,34 @@ absl::Status FlacDecoderConfig::ValidateAndWrite(uint32_t num_samples_per_frame,
 
   RETURN_IF_NOT_OK(ValidateEncodingRestrictions(num_samples_per_frame, *this));
 
-  for (const auto& metadata_block : metadata_blocks_) {
-    RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(
-        metadata_block.header.last_metadata_block_flag, 1));
+  for (size_t i = 0; i < metadata_blocks_.size(); ++i) {
+    const auto& metadata_block = metadata_blocks_[i];
+    const bool is_last_block = (i == metadata_blocks_.size() - 1);
+    RETURN_IF_NOT_OK(wb.WriteBoolean(is_last_block));
     RETURN_IF_NOT_OK(
         wb.WriteUnsignedLiteral(metadata_block.header.block_type, 7));
-    RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(
-        metadata_block.header.metadata_data_block_length, 24));
-
-    int64_t expected_end =
-        wb.bit_offset() + metadata_block.header.metadata_data_block_length * 8;
 
     switch (metadata_block.header.block_type) {
-      case FlacMetaBlockHeader::kFlacStreamInfo:
-        RETURN_IF_NOT_OK(WriteStreamInfo(
-            std::get<FlacMetaBlockStreamInfo>(metadata_block.payload), wb));
+      case FlacMetaBlockHeader::kFlacStreamInfo: {
+        auto* stream_info =
+            std::get_if<FlacMetaBlockStreamInfo>(&metadata_block.payload);
+        RETURN_IF_NOT_OK(ValidateNotNull(
+            stream_info,
+            "Stream info payload is not a `FlacMetaBlockStreamInfo`."));
+        RETURN_IF_NOT_OK(
+            wb.WriteUnsignedLiteral(StrictCons::kStreamInfoBlockLength, 24));
+        RETURN_IF_NOT_OK(WriteStreamInfo(*stream_info, wb));
+      } break;
+      default: {
+        auto* generic_block =
+            std::get_if<std::vector<uint8_t>>(&metadata_block.payload);
+        RETURN_IF_NOT_OK(ValidateNotNull(
+            generic_block,
+            "Generic block payload is not a `FlacMetaBlockStreamInfo`."));
+        RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(generic_block->size(), 24));
+        RETURN_IF_NOT_OK(wb.WriteUint8Span(MakeConstSpan(*generic_block)));
         break;
-      default:
-        RETURN_IF_NOT_OK(wb.WriteUint8Span(absl::MakeConstSpan(
-            std::get<std::vector<uint8_t>>(metadata_block.payload))));
-        break;
-    }
-
-    if (expected_end != wb.bit_offset()) {
-      return absl::UnknownError(
-          absl::StrCat("`FlacDecoderConfig` was expected to be using ",
-                       metadata_block.header.metadata_data_block_length,
-                       " bytes, but it was not."));
+      }
     }
   }
 
@@ -238,20 +249,25 @@ absl::Status FlacDecoderConfig::ReadAndValidate(uint32_t num_samples_per_frame,
 
   // We are not given a length field to indicate the number of metadata blocks
   // to read. Instead, we must look at the `last_metadata_block_flag` to
-  // determine when to stop reading.
+  // determine when to stop reading.  Cap at 128 blocks as a safety measure
+  // against crafted bitstreams — the FLAC spec defines only 7 block types.
+  static constexpr int kMaxMetadataBlocks = 128;
   std::vector<FlacMetadataBlock> metadata_blocks;
-  bool is_last_metadata_block = false;
-  while (!is_last_metadata_block) {
+  bool last_metadata_block_flag = false;
+  int metadata_block_count = 0;
+  while (!last_metadata_block_flag) {
+    if (++metadata_block_count > kMaxMetadataBlocks) {
+      return absl::InvalidArgumentError(
+          "Too many FLAC metadata blocks without last_metadata_block_flag.");
+    }
     FlacMetadataBlock metadata_block;
-    RETURN_IF_NOT_OK(
-        rb.ReadBoolean(metadata_block.header.last_metadata_block_flag));
-    is_last_metadata_block = metadata_block.header.last_metadata_block_flag;
+    RETURN_IF_NOT_OK(rb.ReadBoolean(last_metadata_block_flag));
     uint8_t block_type;
     RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(7, block_type));
     metadata_block.header.block_type =
         static_cast<FlacMetaBlockHeader::FlacBlockType>(block_type);
-    RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(
-        24, metadata_block.header.metadata_data_block_length));
+    uint32_t metadata_data_block_length;
+    RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(24, metadata_data_block_length));
 
     switch (metadata_block.header.block_type) {
       case FlacMetaBlockHeader::kFlacStreamInfo:
@@ -259,9 +275,8 @@ absl::Status FlacDecoderConfig::ReadAndValidate(uint32_t num_samples_per_frame,
             std::get<FlacMetaBlockStreamInfo>(metadata_block.payload), rb));
         break;
       default: {
-        std::vector<uint8_t> payload;
-        payload.resize(metadata_block.header.metadata_data_block_length);
-        RETURN_IF_NOT_OK(rb.ReadUint8Span(absl::MakeSpan(payload)));
+        std::vector<uint8_t> payload(metadata_data_block_length);
+        RETURN_IF_NOT_OK(rb.ReadUint8Span(MakeSpan(payload)));
         metadata_block.payload = std::move(payload);
         break;
       }
@@ -274,21 +289,25 @@ absl::Status FlacDecoderConfig::ReadAndValidate(uint32_t num_samples_per_frame,
 
 absl::Status FlacDecoderConfig::GetOutputSampleRate(
     uint32_t& output_sample_rate) const {
+  output_sample_rate = 0;
   const FlacMetaBlockStreamInfo* stream_info;
   RETURN_IF_NOT_OK(GetStreamInfo(*this, &stream_info));
+  RETURN_IF_NOT_OK(ValidateSampleRate(stream_info->sample_rate));
 
   output_sample_rate = stream_info->sample_rate;
-  return ValidateSampleRate(output_sample_rate);
+  return absl::OkStatus();
 }
 
 absl::Status FlacDecoderConfig::GetBitDepthToMeasureLoudness(
     uint8_t& bit_depth_to_measure_loudness) const {
+  bit_depth_to_measure_loudness = 0;
   const FlacMetaBlockStreamInfo* stream_info;
   RETURN_IF_NOT_OK(GetStreamInfo(*this, &stream_info));
+  RETURN_IF_NOT_OK(ValidateBitsPerSample(stream_info->bits_per_sample));
 
   // The raw bit-depth field for FLAC represents bit-depth - 1.
   bit_depth_to_measure_loudness = stream_info->bits_per_sample + 1;
-  return ValidateBitsPerSample(stream_info->bits_per_sample);
+  return absl::OkStatus();
 }
 
 absl::Status FlacDecoderConfig::GetTotalSamplesInStream(
@@ -301,27 +320,29 @@ absl::Status FlacDecoderConfig::GetTotalSamplesInStream(
 }
 
 void FlacDecoderConfig::Print() const {
-  LOG(INFO) << "    decoder_config(flac):";
+  ABSL_VLOG(1) << "    decoder_config(flac):";
 
   for (const auto& metadata_block : metadata_blocks_) {
-    LOG(INFO) << "      header:";
-    LOG(INFO) << "        last_metadata_block_flag= "
-              << metadata_block.header.last_metadata_block_flag;
-    LOG(INFO) << "        block_type= "
-              << absl::StrCat(metadata_block.header.block_type);
-    LOG(INFO) << "        metadata_data_block_length= "
-              << metadata_block.header.metadata_data_block_length;
+    ABSL_VLOG(1) << "      header:";
+    ABSL_VLOG(1) << "        last_metadata_block_flag (omitted).";
+    ABSL_VLOG(1) << "        block_type= "
+                 << absl::StrCat(metadata_block.header.block_type);
+
     switch (metadata_block.header.block_type) {
       case FlacMetaBlockHeader::kFlacStreamInfo:
+        ABSL_VLOG(1) << "        metadata_data_block_length= "
+                     << StrictCons::kStreamInfoBlockLength;
         PrintStreamInfo(
             std::get<FlacMetaBlockStreamInfo>(metadata_block.payload));
         break;
       default: {
         const auto& generic_block =
             std::get<std::vector<uint8_t>>(metadata_block.payload);
-        LOG(INFO) << "      metadata_block(generic_block):";
-        LOG(INFO) << "        size= " << generic_block.size();
-        LOG(INFO) << "        payload omitted.";
+        ABSL_VLOG(1) << "        metadata_data_block_length= "
+                     << generic_block.size();
+        ABSL_VLOG(1) << "      metadata_block(generic_block):";
+        ABSL_VLOG(1) << "        size= " << generic_block.size();
+        ABSL_VLOG(1) << "        payload omitted.";
       }
     }
   }

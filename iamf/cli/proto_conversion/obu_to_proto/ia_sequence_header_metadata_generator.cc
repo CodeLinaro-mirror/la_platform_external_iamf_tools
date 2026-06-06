@@ -14,8 +14,6 @@
 #include <functional>
 
 #include "absl/functional/function_ref.h"
-#include "absl/log/check.h"
-#include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "iamf/cli/proto/ia_sequence_header.pb.h"
@@ -66,7 +64,6 @@ IaSequenceHeaderMetadataGenerator::Generate(
   }
   result.mutable_obu_header()->CopyFrom(*obu_header);
 
-  result.set_ia_code(ia_sequence_header.GetIaCode());
   RETURN_IF_NOT_OK(SetProfileVersion(
       ia_sequence_header.GetPrimaryProfile(),
       std::bind_front(&IASequenceHeaderObuMetadata::set_primary_profile,

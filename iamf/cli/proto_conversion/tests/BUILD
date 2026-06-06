@@ -7,10 +7,23 @@ cc_test(
     deps = [
         "//iamf/cli:channel_label",
         "//iamf/cli/proto_conversion:channel_label_utils",
-        "@com_google_absl//absl/container:flat_hash_set",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:string_view",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "codec_config_utils_test",
+    srcs = ["codec_config_utils_test.cc"],
+    deps = [
+        "//iamf/cli/proto:codec_config_cc_proto",
+        "//iamf/cli/proto_conversion:codec_config_utils",
+        "//iamf/obu:substream_channel_count",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
+        "@libopus",
     ],
 )
 
@@ -21,16 +34,19 @@ cc_test(
         "//iamf/cli:audio_element_with_data",
         "//iamf/cli:channel_label",
         "//iamf/cli:demixing_module",
+        "//iamf/cli:descriptor_obus",
         "//iamf/cli/proto:audio_frame_cc_proto",
         "//iamf/cli/proto:user_metadata_cc_proto",
         "//iamf/cli/proto_conversion:downmixing_reconstruction_util",
         "//iamf/obu:audio_element",
         "//iamf/obu:obu_header",
         "//iamf/obu:types",
-        "@com_google_absl//absl/container:flat_hash_map",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -45,7 +61,7 @@ cc_test(
         "//iamf/cli/tests:cli_test_utils",
         "//iamf/obu:mix_presentation",
         "//iamf/obu:types",
-        "@com_google_googletest//:gtest_main",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -54,14 +70,15 @@ cc_test(
     srcs = ["proto_utils_test.cc"],
     deps = [
         "//iamf/cli/proto:obu_header_cc_proto",
+        "//iamf/cli/proto:param_definitions_cc_proto",
         "//iamf/cli/proto:parameter_data_cc_proto",
         "//iamf/cli/proto_conversion:proto_utils",
         "//iamf/common:leb_generator",
         "//iamf/obu:obu_header",
         "//iamf/obu:parameter_data",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
-        "@com_google_protobuf//:protobuf",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
+        "@protobuf",
     ],
 )
 

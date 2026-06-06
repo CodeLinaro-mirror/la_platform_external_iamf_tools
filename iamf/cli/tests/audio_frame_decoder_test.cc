@@ -15,13 +15,13 @@
 #include <cstdint>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/channel_label.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
@@ -33,6 +33,9 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
 
 constexpr DecodedUleb128 kCodecConfigId = 44;
 constexpr uint32_t kSampleRate = 16000;
@@ -47,8 +50,7 @@ constexpr std::array<uint8_t, 22> kFlacEncodedFrame = {
     0x80, 0x00, 0x80, 0x04, 0x92, 0x49, 0x00, 0x01, 0xfe, 0x81, 0xee};
 
 AudioFrameWithData PrepareEncodedAudioFrame(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements,
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements,
     CodecConfig::CodecId codec_id_type = CodecConfig::kCodecIdLpcm,
     std::vector<uint8_t> encoded_audio_frame_payload = {}) {
   if (codec_id_type == CodecConfig::kCodecIdLpcm) {
@@ -60,6 +62,13 @@ AudioFrameWithData PrepareEncodedAudioFrame(
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kAudioElementId, kCodecConfigId, {kSubstreamId}, codec_config_obus,
       audio_elements);
+
+  // The test FLAC frame (kFlacEncodedFrame) encodes stereo (left/side),
+  // so update the substream labels to match 2 channels.
+  if (codec_id_type == CodecConfig::kCodecIdFlac) {
+    audio_elements.at(kAudioElementId).substream_id_to_labels[kSubstreamId] = {
+        ChannelLabel::kL2, ChannelLabel::kR2};
+  }
 
   if (encoded_audio_frame_payload.empty()) {
     encoded_audio_frame_payload =
@@ -79,13 +88,13 @@ AudioFrameWithData PrepareEncodedAudioFrame(
 TEST(Decode, RequiresSubstreamsAreInitialized) {
   AudioFrameDecoder decoder;
   // Encoded frames.
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  const AudioFrameWithData encoded_audio_frame =
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  AudioFrameWithData encoded_audio_frame =
       PrepareEncodedAudioFrame(codec_config_obus, audio_elements);
 
   // Decoding fails before substreams are initialized.
-  EXPECT_FALSE(decoder.Decode(encoded_audio_frame).ok());
+  EXPECT_THAT(decoder.Decode(encoded_audio_frame), Not(IsOk()));
   const auto& audio_element = audio_elements.at(kAudioElementId);
   // Decoding succeeds after substreams are initialized.
   EXPECT_THAT(
@@ -97,7 +106,7 @@ TEST(Decode, RequiresSubstreamsAreInitialized) {
 
 TEST(InitDecodersForSubstreams,
      ShouldNotBeCalledTwiceWithTheSameSubstreamIdForStatefulEncoders) {
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddOpusCodecConfigWithId(kCodecConfigId, codec_config_obus);
   const auto& codec_config = codec_config_obus.at(kCodecConfigId);
 
@@ -107,9 +116,9 @@ TEST(InitDecodersForSubstreams,
   EXPECT_THAT(
       decoder.InitDecodersForSubstreams(kLabelsForSubstreamZero, codec_config),
       IsOk());
-  EXPECT_FALSE(
-      decoder.InitDecodersForSubstreams(kLabelsForSubstreamZero, codec_config)
-          .ok());
+  EXPECT_THAT(
+      decoder.InitDecodersForSubstreams(kLabelsForSubstreamZero, codec_config),
+      Not(IsOk()));
 
   const SubstreamIdLabelsMap kLabelsForSubstreamOne = {
       {kSubstreamId + 1, {ChannelLabel::kMono}}};
@@ -118,10 +127,8 @@ TEST(InitDecodersForSubstreams,
       IsOk());
 }
 
-void InitAllAudioElements(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
-    AudioFrameDecoder& decoder) {
+void InitAllAudioElements(const AudioElementsById& audio_elements,
+                          AudioFrameDecoder& decoder) {
   for (const auto& [audio_element_id, audio_element_with_data] :
        audio_elements) {
     EXPECT_THAT(decoder.InitDecodersForSubstreams(
@@ -135,29 +142,28 @@ TEST(Decode, DecodesLpcmFrame) {
   AudioFrameDecoder decoder;
 
   // Encoded frames.
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  const AudioFrameWithData encoded_audio_frame =
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  AudioFrameWithData audio_frame =
       PrepareEncodedAudioFrame(codec_config_obus, audio_elements);
   InitAllAudioElements(audio_elements, decoder);
 
   // Decode.
-  const auto decoded_audio_frame = decoder.Decode(encoded_audio_frame);
+  EXPECT_THAT(decoder.Decode(audio_frame), IsOk());
 
   // Validate.
-  ASSERT_THAT(decoded_audio_frame, IsOk());
-  EXPECT_EQ(decoded_audio_frame->substream_id, kSubstreamId);
-  EXPECT_EQ(decoded_audio_frame->start_timestamp, 0);
-  EXPECT_EQ(decoded_audio_frame->end_timestamp, kNumSamplesPerFrame);
-  EXPECT_EQ(decoded_audio_frame->down_mixing_params, kDownMixingParams);
-  EXPECT_EQ(decoded_audio_frame->audio_element_with_data,
+  EXPECT_EQ(audio_frame.obu.GetSubstreamId(), kSubstreamId);
+  EXPECT_EQ(audio_frame.start_timestamp, 0);
+  EXPECT_EQ(audio_frame.end_timestamp, kNumSamplesPerFrame);
+  EXPECT_EQ(audio_frame.down_mixing_params, kDownMixingParams);
+  EXPECT_EQ(audio_frame.audio_element_with_data,
             &audio_elements.at(kAudioElementId));
 
   // For LPCM, the input bytes are all zeros, but we expect the decoder to
   // combine kBytesPerSample bytes each into one int32_t sample.
   // There are kNumSamplesPerFrame samples in the frame.
-  EXPECT_EQ(decoded_audio_frame->decoded_samples.size(), kNumChannels);
-  for (const auto& samples_for_channel : decoded_audio_frame->decoded_samples) {
+  EXPECT_EQ(audio_frame.decoded_samples.size(), kNumChannels);
+  for (const auto& samples_for_channel : audio_frame.decoded_samples) {
     EXPECT_EQ(samples_for_channel.size(), kNumSamplesPerFrame);
     for (int32_t sample : samples_for_channel) {
       EXPECT_EQ(sample, 0);
@@ -169,27 +175,26 @@ TEST(Decode, DecodesFlacFrame) {
   AudioFrameDecoder decoder;
 
   // Encoded frames.
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::vector<uint8_t> encoded_audio_frame_payload = {kFlacEncodedFrame.begin(),
                                                       kFlacEncodedFrame.end()};
-  const AudioFrameWithData encoded_audio_frame = PrepareEncodedAudioFrame(
+  AudioFrameWithData audio_frame = PrepareEncodedAudioFrame(
       codec_config_obus, audio_elements, CodecConfig::kCodecIdFlac,
       encoded_audio_frame_payload);
   InitAllAudioElements(audio_elements, decoder);
 
   // Decode.
-  const auto decoded_audio_frame = decoder.Decode(encoded_audio_frame);
+  EXPECT_THAT(decoder.Decode(audio_frame), IsOk());
 
   // Validate.
-  ASSERT_THAT(decoded_audio_frame, IsOk());
-  EXPECT_EQ(decoded_audio_frame->substream_id, kSubstreamId);
-  EXPECT_EQ(decoded_audio_frame->start_timestamp, 0);
-  EXPECT_EQ(decoded_audio_frame->end_timestamp, kNumSamplesPerFrame);
-  EXPECT_EQ(decoded_audio_frame->down_mixing_params, kDownMixingParams);
-  EXPECT_EQ(decoded_audio_frame->audio_element_with_data,
+  EXPECT_EQ(audio_frame.obu.GetSubstreamId(), kSubstreamId);
+  EXPECT_EQ(audio_frame.start_timestamp, 0);
+  EXPECT_EQ(audio_frame.end_timestamp, kNumSamplesPerFrame);
+  EXPECT_EQ(audio_frame.down_mixing_params, kDownMixingParams);
+  EXPECT_EQ(audio_frame.audio_element_with_data,
             &audio_elements.at(kAudioElementId));
-  const std::vector<std::vector<int32_t>> kExpectedDecodedSamples = {
+  const std::vector<std::vector<int32_t>> kExpectedDecodedSamplesInt32 = {
       {0x00010000, 0x00020000, 0x00030000, 0x00040000, 0x00050000, 0x00060000,
        0x00070000, 0x00080000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
        0x00000000, 0x00000000, 0x00000000, 0x00000000},
@@ -199,19 +204,21 @@ TEST(Decode, DecodesFlacFrame) {
        static_cast<int32_t>(0xfff90000), static_cast<int32_t>(0xfff80000),
        0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
        0x00000000, 0x00000000}};
+  const auto kExpectedDecodedSamples =
+      Int32ToInternalSampleType2D(kExpectedDecodedSamplesInt32);
 
-  EXPECT_EQ(decoded_audio_frame->decoded_samples, kExpectedDecodedSamples);
+  EXPECT_EQ(audio_frame.decoded_samples, kExpectedDecodedSamples);
 }
 
 TEST(Decode, DecodesMultipleFlacFrames) {
   AudioFrameDecoder decoder;
 
   // Encoded frames.
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::vector<uint8_t> encoded_audio_frame_payload = {kFlacEncodedFrame.begin(),
                                                       kFlacEncodedFrame.end()};
-  const AudioFrameWithData encoded_audio_frame = PrepareEncodedAudioFrame(
+  AudioFrameWithData encoded_audio_frame = PrepareEncodedAudioFrame(
       codec_config_obus, audio_elements, CodecConfig::kCodecIdFlac,
       encoded_audio_frame_payload);
   InitAllAudioElements(audio_elements, decoder);

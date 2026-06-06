@@ -1,28 +1,20 @@
 # Tests for the IAMF software.
 
-# keep-sorted start block=yes prefix_order=cc_test newline_separated=yes
-cc_test(
-    name = "bit_buffer_util_test",
-    srcs = ["bit_buffer_util_test.cc"],
-    deps = [
-        "//iamf/common/utils:bit_buffer_util",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
-    ],
-)
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
+# keep-sorted start block=yes prefix_order=cc_test newline_separated=yes
 cc_test(
     name = "map_utils_test",
     srcs = ["map_utils_test.cc"],
     deps = [
         "//iamf/common/utils:map_utils",
-        "@com_google_absl//absl/container:flat_hash_map",
-        "@com_google_absl//absl/functional:function_ref",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:string_view",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/functional:function_ref",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -30,16 +22,14 @@ cc_test(
     name = "numeric_utils_test",
     srcs = ["numeric_utils_test.cc"],
     deps = [
-        "//iamf/cli/tests:cli_test_utils",
-        "//iamf/common:write_bit_buffer",
+        "//iamf/cli/proto:obu_header_cc_proto",
         "//iamf/common/utils:numeric_utils",
         "//iamf/obu:types",
-        "@com_google_absl//absl/functional:any_invocable",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:string_view",
-        "@com_google_absl//absl/types:span",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -49,12 +39,12 @@ cc_test(
     deps = [
         "//iamf/cli/tests:cli_test_utils",
         "//iamf/common/utils:sample_processing_utils",
-        "@com_google_absl//absl/functional:any_invocable",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:string_view",
-        "@com_google_absl//absl/types:span",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/functional:any_invocable",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -64,9 +54,9 @@ cc_test(
     srcs = ["validation_utils_test.cc"],
     deps = [
         "//iamf/common/utils:validation_utils",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:string_view",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -78,11 +68,13 @@ cc_library(
     visibility = [
         "//iamf/common/tests:__subpackages__",
         "//iamf/obu/decoder_config/tests:__subpackages__",
+        "//iamf/obu/param_definitions/tests:__subpackages__",
         "//iamf/obu/tests:__subpackages__",
     ],
     deps = [
         "//iamf/common:write_bit_buffer",
-        "@com_google_googletest//:gtest",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest",
     ],
 )
 

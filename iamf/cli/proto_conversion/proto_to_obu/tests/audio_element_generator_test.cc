@@ -11,24 +11,29 @@
  */
 #include "iamf/cli/proto_conversion/proto_to_obu/audio_element_generator.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <variant>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/status_matchers.h"
+#include "absl/strings/string_view.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/channel_label.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/proto/audio_element.pb.h"
+#include "iamf/cli/proto/param_definitions.pb.h"
 #include "iamf/cli/tests/cli_test_utils.h"
+#include "iamf/obu/ambisonics_config.h"
 #include "iamf/obu/audio_element.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/extended_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/repeated_ptr_field.h"
 #include "src/google/protobuf/text_format.h"
@@ -38,207 +43,47 @@
 namespace iamf_tools {
 namespace {
 using ::absl_testing::IsOk;
+using ::google::protobuf::TextFormat;
+using ::testing::Contains;
+using ::testing::ElementsAre;
+using ::testing::FloatEq;
+using ::testing::Key;
+using ::testing::Not;
+using ::testing::Pair;
+using ::testing::UnorderedElementsAre;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+
 using enum ChannelLabel::Label;
 
-typedef ::google::protobuf::RepeatedPtrField<
-    iamf_tools_cli_proto::AudioElementObuMetadata>
-    AudioElementObuMetadatas;
+using AudioElementObuMetadata = ::iamf_tools_cli_proto::AudioElementObuMetadata;
+using AudioElementObuMetadatas =
+    ::google::protobuf::RepeatedPtrField<AudioElementObuMetadata>;
 
 constexpr DecodedUleb128 kCodecConfigId = 200;
 constexpr DecodedUleb128 kAudioElementId = 300;
 constexpr uint32_t kSampleRate = 48000;
 
-const ScalableChannelLayoutConfig kOneLayerStereoConfig{
-    .num_layers = 1,
-    .channel_audio_layer_configs = {
-        {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
-         .output_gain_is_present_flag = false,
-         .substream_count = 1,
-         .coupled_substream_count = 1}}};
+constexpr DecodedUleb128 kMonoSubstreamId = 99;
+constexpr DecodedUleb128 kL2SubstreamId = 100;
 
-const ScalableChannelLayoutConfig& GetScalableLayoutForAudioElementIdExpectOk(
-    DecodedUleb128 audio_element_id,
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        output_obus) {
+template <typename T>
+const T& GetConfigForAudioElementIdExpectOk(
+    DecodedUleb128 audio_element_id, const AudioElementsById& output_obus) {
   EXPECT_TRUE(output_obus.contains(audio_element_id));
-  const auto& output_scalable_channel_layout_config =
-      output_obus.at(audio_element_id).obu.config_;
-  EXPECT_TRUE(std::holds_alternative<ScalableChannelLayoutConfig>(
-      output_scalable_channel_layout_config));
-  return std::get<ScalableChannelLayoutConfig>(
-      output_scalable_channel_layout_config);
+  const T* config =
+      std::get_if<T>(&output_obus.at(audio_element_id).obu.config_);
+  EXPECT_NE(config, nullptr);
+  return *config;
 }
 
-TEST(Generate, PopulatesExpandedLoudspeakerLayout) {
-  AudioElementObuMetadatas audio_element_metadatas;
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+void FillFirstOrderAmbisonicsMetadata(
+    AudioElementObuMetadata& audio_element_metadata) {
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
-        codec_config_id: 200
-        num_substreams: 1
-        audio_substream_ids: [ 99 ]
-        scalable_channel_layout_config {
-          num_layers: 1
-          channel_audio_layer_configs {
-            loudspeaker_layout: LOUDSPEAKER_LAYOUT_EXPANDED
-            substream_count: 1
-            coupled_substream_count: 0
-            expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_LFE
-          }
-        }
-      )pb",
-      audio_element_metadatas.Add()));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
-                                        codec_config_obus);
-  AudioElementGenerator generator(audio_element_metadatas);
-
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> output_obus;
-  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
-
-  const auto& output_first_layer =
-      GetScalableLayoutForAudioElementIdExpectOk(kAudioElementId, output_obus)
-          .channel_audio_layer_configs[0];
-  EXPECT_EQ(output_first_layer.loudspeaker_layout,
-            ChannelAudioLayerConfig::kLayoutExpanded);
-  ASSERT_TRUE(output_first_layer.expanded_loudspeaker_layout.has_value());
-  EXPECT_EQ(*output_first_layer.expanded_loudspeaker_layout,
-            ChannelAudioLayerConfig::kExpandedLayoutLFE);
-}
-
-TEST(Generate, InvalidWhenExpandedLoudspeakerLayoutIsSignalledButNotPresent) {
-  AudioElementObuMetadatas audio_element_metadatas;
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
-        codec_config_id: 200
-        num_substreams: 1
-        audio_substream_ids: [ 99 ]
-        scalable_channel_layout_config {
-          num_layers: 1
-          channel_audio_layer_configs {
-            loudspeaker_layout: LOUDSPEAKER_LAYOUT_EXPANDED
-            substream_count: 1
-            coupled_substream_count: 0
-            # expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_LFE
-          }
-        }
-      )pb",
-      audio_element_metadatas.Add()));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
-                                        codec_config_obus);
-  AudioElementGenerator generator(audio_element_metadatas);
-
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> output_obus;
-  EXPECT_FALSE(generator.Generate(codec_config_obus, output_obus).ok());
-}
-
-TEST(Generate, IgnoresExpandedLayoutWhenNotSignalled) {
-  AudioElementObuMetadatas audio_element_metadatas;
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
-        codec_config_id: 200
-        num_substreams: 1
-        audio_substream_ids: [ 99 ]
-        scalable_channel_layout_config {
-          num_layers: 1
-          channel_audio_layer_configs {
-            loudspeaker_layout: LOUDSPEAKER_LAYOUT_STEREO
-            substream_count: 1
-            coupled_substream_count: 1
-            expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_LFE
-          }
-        }
-      )pb",
-      audio_element_metadatas.Add()));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
-                                        codec_config_obus);
-  AudioElementGenerator generator(audio_element_metadatas);
-
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> output_obus;
-  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
-
-  const auto& output_first_layer =
-      GetScalableLayoutForAudioElementIdExpectOk(kAudioElementId, output_obus)
-          .channel_audio_layer_configs[0];
-  EXPECT_FALSE(output_first_layer.expanded_loudspeaker_layout.has_value());
-}
-
-TEST(Generate, LeavesExpandedLayoutEmptyWhenNotSignalled) {
-  AudioElementObuMetadatas audio_element_metadatas;
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
-        codec_config_id: 200
-        num_substreams: 1
-        audio_substream_ids: [ 99 ]
-        scalable_channel_layout_config {
-          num_layers: 1
-          channel_audio_layer_configs {
-            loudspeaker_layout: LOUDSPEAKER_LAYOUT_STEREO
-            substream_count: 1
-            coupled_substream_count: 1
-          }
-        }
-      )pb",
-      audio_element_metadatas.Add()));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
-                                        codec_config_obus);
-  AudioElementGenerator generator(audio_element_metadatas);
-
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> output_obus;
-  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
-
-  const auto& output_first_layer =
-      GetScalableLayoutForAudioElementIdExpectOk(kAudioElementId, output_obus)
-          .channel_audio_layer_configs[0];
-  EXPECT_FALSE(output_first_layer.expanded_loudspeaker_layout.has_value());
-}
-
-class AudioElementGeneratorTest : public ::testing::Test {
- public:
-  AudioElementGeneratorTest() {
-    AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
-                                          codec_config_obus_);
-  }
-
-  void InitAndTestGenerate() {
-    AudioElementGenerator generator(audio_element_metadata_);
-
-    EXPECT_THAT(generator.Generate(codec_config_obus_, output_obus_), IsOk());
-
-    EXPECT_EQ(output_obus_, expected_obus_);
-  }
-
- protected:
-  AudioElementObuMetadatas audio_element_metadata_;
-
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus_;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> output_obus_;
-
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> expected_obus_;
-};
-
-TEST_F(AudioElementGeneratorTest, NoAudioElementObus) { InitAndTestGenerate(); }
-
-TEST_F(AudioElementGeneratorTest, FirstOrderMonoAmbisonicsNumericalOrder) {
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
         audio_element_type: AUDIO_ELEMENT_SCENE_BASED
         reserved: 0
-        codec_config_id: 200
-        num_substreams: 4
         audio_substream_ids: [ 0, 1, 2, 3 ]
-        num_parameters: 0
         ambisonics_config {
           ambisonics_mode: AMBISONICS_MODE_MONO
           ambisonics_mono_config {
@@ -248,235 +93,31 @@ TEST_F(AudioElementGeneratorTest, FirstOrderMonoAmbisonicsNumericalOrder) {
           }
         }
       )pb",
-      audio_element_metadata_.Add()));
-
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kAudioElementId, kCodecConfigId, {0, 1, 2, 3}, codec_config_obus_,
-      expected_obus_);
-
-  InitAndTestGenerate();
+      &audio_element_metadata));
+  audio_element_metadata.set_audio_element_id(kAudioElementId);
+  audio_element_metadata.set_codec_config_id(kCodecConfigId);
 }
 
-TEST_F(AudioElementGeneratorTest, FirstOrderMonoAmbisonicsLargeSubstreamIds) {
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+void FillObjectsMetadata(AudioElementObuMetadata& audio_element_metadata) {
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
+        audio_element_type: AUDIO_ELEMENT_OBJECT_BASED
         reserved: 0
-        codec_config_id: 200
-        num_substreams: 4
-        audio_substream_ids: [ 1000, 2000, 3000, 4000 ]
-        num_parameters: 0
-        ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
-          ambisonics_mono_config {
-            output_channel_count: 4
-            substream_count: 4
-            channel_mapping: [ 0, 1, 2, 3 ]
-          }
-        }
+        audio_substream_ids: [ 0 ]
+        objects_config { num_objects: 1 objects_config_extension_bytes: "1234" }
       )pb",
-      audio_element_metadata_.Add()));
-
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kAudioElementId, kCodecConfigId, {1000, 2000, 3000, 4000},
-      codec_config_obus_, expected_obus_);
-
-  InitAndTestGenerate();
+      &audio_element_metadata));
+  audio_element_metadata.set_audio_element_id(kAudioElementId);
+  audio_element_metadata.set_codec_config_id(kCodecConfigId);
 }
 
-TEST_F(AudioElementGeneratorTest, FirstOrderMonoAmbisonicsArbitraryOrder) {
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kAudioElementId, kCodecConfigId, {100, 101, 102, 103}, codec_config_obus_,
-      expected_obus_);
-  auto expected_obu_iter = expected_obus_.find(kAudioElementId);
-  ASSERT_NE(expected_obu_iter, expected_obus_.end());
-
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+void FillTwoLayerStereoMetadata(
+    AudioElementObuMetadata& audio_element_metadata) {
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
-        reserved: 0
-        codec_config_id: 200
-        num_substreams: 4
-        audio_substream_ids: [ 100, 101, 102, 103 ]
-        num_parameters: 0
-        ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
-          ambisonics_mono_config {
-            output_channel_count: 4
-            substream_count: 4
-            channel_mapping: [ 3, 1, 0, 2 ]
-          }
-        }
-      )pb",
-      audio_element_metadata_.Add()));
-  auto& expected_obu = expected_obu_iter->second;
-  std::get<AmbisonicsMonoConfig>(
-      std::get<AmbisonicsConfig>(expected_obu.obu.config_).ambisonics_config)
-      .channel_mapping = {/*A0:*/ 3, /*A1:*/ 1, /*A2:*/ 0, /*A3:*/ 2};
-
-  // Configures the remapped `substream_id_to_labels` correctly.
-  expected_obu.substream_id_to_labels = {
-      {103, {kA0}},
-      {101, {kA1}},
-      {100, {kA2}},
-      {102, {kA3}},
-  };
-
-  InitAndTestGenerate();
-}
-
-TEST_F(AudioElementGeneratorTest,
-       SubstreamWithMultipleAmbisonicsChannelNumbers) {
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kAudioElementId, kCodecConfigId, {100, 101, 102}, codec_config_obus_,
-      expected_obus_);
-  auto expected_obu_iter = expected_obus_.find(kAudioElementId);
-  ASSERT_NE(expected_obu_iter, expected_obus_.end());
-
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
-        reserved: 0
-        codec_config_id: 200
-        num_substreams: 3
-        audio_substream_ids: [ 100, 101, 102 ]
-        num_parameters: 0
-        ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
-          ambisonics_mono_config {
-            output_channel_count: 4
-            substream_count: 3
-            channel_mapping: [ 0, 2, 1, 0 ]
-          }
-        }
-      )pb",
-      audio_element_metadata_.Add()));
-  auto& expected_obu = expected_obu_iter->second;
-  std::get<AmbisonicsMonoConfig>(
-      std::get<AmbisonicsConfig>(expected_obu.obu.config_).ambisonics_config)
-      .channel_mapping = {/*A0:*/ 0, /*A1:*/ 2, /*A2:*/ 1, /*A3:*/ 0};
-
-  // Configures the remapped `substream_id_to_labels` correctly.
-  expected_obu.substream_id_to_labels = {
-      {100, {kA0, kA3}},
-      {101, {kA2}},
-      {102, {kA1}},
-  };
-
-  InitAndTestGenerate();
-}
-
-TEST_F(AudioElementGeneratorTest, MixedFirstOrderMonoAmbisonics) {
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
-        reserved: 0
-        codec_config_id: 200
-        num_substreams: 3
-        audio_substream_ids: [ 1000, 2000, 3000 ]
-        num_parameters: 0
-        ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
-          ambisonics_mono_config {
-            output_channel_count: 4
-            substream_count: 3
-            channel_mapping: [ 0, 1, 2, 255 ]
-          }
-        }
-      )pb",
-      audio_element_metadata_.Add()));
-
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kAudioElementId, kCodecConfigId, {1000, 2000, 3000}, codec_config_obus_,
-      expected_obus_);
-
-  InitAndTestGenerate();
-}
-
-TEST_F(AudioElementGeneratorTest, ThirdOrderMonoAmbisonics) {
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
-        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
-        reserved: 0
-        codec_config_id: 200
-        num_substreams: 16
-        audio_substream_ids: [
-          0,
-          1,
-          2,
-          3,
-          4,
-          5,
-          6,
-          7,
-          8,
-          9,
-          10,
-          11,
-          12,
-          13,
-          14,
-          15
-        ]
-        num_parameters: 0
-        ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
-          ambisonics_mono_config {
-            output_channel_count: 16
-            substream_count: 16
-            channel_mapping: [
-              0,
-              1,
-              2,
-              3,
-              4,
-              5,
-              6,
-              7,
-              8,
-              9,
-              10,
-              11,
-              12,
-              13,
-              14,
-              15
-            ]
-          }
-        }
-      )pb",
-      audio_element_metadata_.Add()));
-
-  AddAmbisonicsMonoAudioElementWithSubstreamIds(
-      kAudioElementId, kCodecConfigId,
-      {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-      codec_config_obus_, expected_obus_);
-
-  InitAndTestGenerate();
-}
-
-TEST_F(AudioElementGeneratorTest, FillsAudioElementWithDataFields) {
-  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {{99, {kMono}},
-                                                             {100, {kL2}}};
-  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
-      {.surround = 1, .lfe = 0, .height = 0},
-      {.surround = 2, .lfe = 0, .height = 0}};
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
-      R"pb(
-        audio_element_id: 300
         audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
         reserved: 0
-        codec_config_id: 200
-        num_substreams: 2
-        audio_substream_ids: [ 99, 100 ]
-        num_parameters: 0
         scalable_channel_layout_config {
-          num_layers: 2
           reserved: 0
           channel_audio_layer_configs {
             loudspeaker_layout: LOUDSPEAKER_LAYOUT_MONO
@@ -498,33 +139,570 @@ TEST_F(AudioElementGeneratorTest, FillsAudioElementWithDataFields) {
           }
         }
       )pb",
-      audio_element_metadata_.Add()));
-  AudioElementGenerator generator(audio_element_metadata_);
+      &audio_element_metadata));
+  audio_element_metadata.set_audio_element_id(kAudioElementId);
+  audio_element_metadata.set_codec_config_id(kCodecConfigId);
+  audio_element_metadata.mutable_audio_substream_ids()->Add(kMonoSubstreamId);
+  audio_element_metadata.mutable_audio_substream_ids()->Add(kL2SubstreamId);
+}
 
-  EXPECT_THAT(generator.Generate(codec_config_obus_, output_obus_), IsOk());
+TEST(Generate, PopulatesExpandedLoudspeakerLayout) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
+        codec_config_id: 200
+        audio_substream_ids: [ 99 ]
+        scalable_channel_layout_config {
+          channel_audio_layer_configs {
+            loudspeaker_layout: LOUDSPEAKER_LAYOUT_EXPANDED
+            substream_count: 1
+            coupled_substream_count: 0
+            expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_LFE
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
 
-  const auto& audio_element_with_data = output_obus_.at(kAudioElementId);
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  const auto& output_first_layer =
+      GetConfigForAudioElementIdExpectOk<ScalableChannelLayoutConfig>(
+          kAudioElementId, output_obus)
+          .channel_audio_layer_configs[0];
+  EXPECT_EQ(output_first_layer.loudspeaker_layout,
+            ChannelAudioLayerConfig::kLayoutExpanded);
+  ASSERT_TRUE(output_first_layer.expanded_loudspeaker_layout.has_value());
+  EXPECT_EQ(*output_first_layer.expanded_loudspeaker_layout,
+            ChannelAudioLayerConfig::kExpandedLayoutLFE);
+}
+
+TEST(Generate, PopulatesExpandedLayoutBottom3Ch) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
+        codec_config_id: 200
+        audio_substream_ids: [ 99, 100 ]
+        scalable_channel_layout_config {
+          channel_audio_layer_configs {
+            loudspeaker_layout: LOUDSPEAKER_LAYOUT_EXPANDED
+            substream_count: 2
+            coupled_substream_count: 1
+            expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_BOTTOM_3_CH
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  const auto& output_first_layer =
+      GetConfigForAudioElementIdExpectOk<ScalableChannelLayoutConfig>(
+          kAudioElementId, output_obus)
+          .channel_audio_layer_configs[0];
+  EXPECT_EQ(output_first_layer.loudspeaker_layout,
+            ChannelAudioLayerConfig::kLayoutExpanded);
+  ASSERT_TRUE(output_first_layer.expanded_loudspeaker_layout.has_value());
+  EXPECT_EQ(*output_first_layer.expanded_loudspeaker_layout,
+            ChannelAudioLayerConfig::kExpandedLayoutBottom3Ch);
+}
+
+TEST(Generate, PopulatesExpandedLayoutTop1Ch) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
+        codec_config_id: 200
+        audio_substream_ids: [ 99 ]
+        scalable_channel_layout_config {
+          channel_audio_layer_configs {
+            loudspeaker_layout: LOUDSPEAKER_LAYOUT_EXPANDED
+            substream_count: 1
+            coupled_substream_count: 0
+            expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_TOP_1_CH
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  const auto& output_first_layer =
+      GetConfigForAudioElementIdExpectOk<ScalableChannelLayoutConfig>(
+          kAudioElementId, output_obus)
+          .channel_audio_layer_configs[0];
+  EXPECT_EQ(output_first_layer.loudspeaker_layout,
+            ChannelAudioLayerConfig::kLayoutExpanded);
+  ASSERT_TRUE(output_first_layer.expanded_loudspeaker_layout.has_value());
+  EXPECT_EQ(*output_first_layer.expanded_loudspeaker_layout,
+            ChannelAudioLayerConfig::kExpandedLayoutTop1Ch);
+}
+
+TEST(Generate, InvalidWhenExpandedLoudspeakerLayoutIsSignalledButNotPresent) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
+        codec_config_id: 200
+        audio_substream_ids: [ 99 ]
+        scalable_channel_layout_config {
+          channel_audio_layer_configs {
+            loudspeaker_layout: LOUDSPEAKER_LAYOUT_EXPANDED
+            substream_count: 1
+            coupled_substream_count: 0
+            # expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_LFE
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), Not(IsOk()));
+}
+
+TEST(Generate, IgnoresExpandedLayoutWhenNotSignalled) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
+        codec_config_id: 200
+        audio_substream_ids: [ 99 ]
+        scalable_channel_layout_config {
+          channel_audio_layer_configs {
+            loudspeaker_layout: LOUDSPEAKER_LAYOUT_STEREO
+            substream_count: 1
+            coupled_substream_count: 1
+            expanded_loudspeaker_layout: EXPANDED_LOUDSPEAKER_LAYOUT_LFE
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  const auto& output_first_layer =
+      GetConfigForAudioElementIdExpectOk<ScalableChannelLayoutConfig>(
+          kAudioElementId, output_obus)
+          .channel_audio_layer_configs[0];
+  EXPECT_FALSE(output_first_layer.expanded_loudspeaker_layout.has_value());
+}
+
+TEST(Generate, LeavesExpandedLayoutEmptyWhenNotSignalled) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
+        codec_config_id: 200
+        audio_substream_ids: [ 99 ]
+        scalable_channel_layout_config {
+          channel_audio_layer_configs {
+            loudspeaker_layout: LOUDSPEAKER_LAYOUT_STEREO
+            substream_count: 1
+            coupled_substream_count: 1
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  const auto& output_first_layer =
+      GetConfigForAudioElementIdExpectOk<ScalableChannelLayoutConfig>(
+          kAudioElementId, output_obus)
+          .channel_audio_layer_configs[0];
+  EXPECT_FALSE(output_first_layer.expanded_loudspeaker_layout.has_value());
+}
+
+TEST(Generate, NoAudioElementObus) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  AudioElementGenerator generator(audio_element_metadatas);
+  CodecConfigsById codec_config_obus;
+  AudioElementsById output_obus;
+
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_TRUE(output_obus.empty());
+}
+
+TEST(Generate, GeneratesObjectsConfig) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  FillObjectsMetadata(*audio_element_metadatas.Add());
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  const auto& audio_element_with_data = output_obus.at(kAudioElementId);
+  EXPECT_THAT(audio_element_with_data.obu.GetAudioElementType(),
+              AudioElementObu::kAudioElementObjectBased);
+  EXPECT_THAT(audio_element_with_data.obu.audio_substream_ids_, ElementsAre(0));
+  EXPECT_EQ(audio_element_with_data.substream_id_to_labels,
+            SubstreamIdLabelsMap({{0, {kObjectChannel0}}}));
+  const auto& objects_config =
+      GetConfigForAudioElementIdExpectOk<ObjectsConfig>(kAudioElementId,
+                                                        output_obus);
+  EXPECT_EQ(objects_config.GetNumObjects(), 1);
+  EXPECT_THAT(objects_config.GetObjectsConfigExtensionBytesView(),
+              ElementsAre('1', '2', '3', '4'));
+}
+
+TEST(Generate, GeneratesObjectsConfigWithTwoObjects) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  FillObjectsMetadata(*audio_element_metadatas.Add());
+  audio_element_metadatas.Mutable(0)->mutable_objects_config()->set_num_objects(
+      2);
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  const auto& audio_element_with_data = output_obus.at(kAudioElementId);
+  EXPECT_THAT(audio_element_with_data.obu.GetAudioElementType(),
+              AudioElementObu::kAudioElementObjectBased);
+  EXPECT_THAT(audio_element_with_data.obu.audio_substream_ids_, ElementsAre(0));
+  EXPECT_EQ(audio_element_with_data.substream_id_to_labels,
+            SubstreamIdLabelsMap({{0, {kObjectChannel0, kObjectChannel1}}}));
+  const auto& objects_config =
+      GetConfigForAudioElementIdExpectOk<ObjectsConfig>(kAudioElementId,
+                                                        output_obus);
+  EXPECT_EQ(objects_config.GetNumObjects(), 2);
+  EXPECT_THAT(objects_config.GetObjectsConfigExtensionBytesView(),
+              ElementsAre('1', '2', '3', '4'));
+}
+
+TEST(Generate, InvalidObjectsConfigWithThreeObjects) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  FillObjectsMetadata(*audio_element_metadatas.Add());
+  audio_element_metadatas.Mutable(0)->mutable_objects_config()->set_num_objects(
+      3);
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), Not(IsOk()));
+}
+
+TEST(Generate, InvalidObjectsConfigWithMultipleSubstreams) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  auto audio_element_metadata = *audio_element_metadatas.Add();
+  FillObjectsMetadata(audio_element_metadata);
+  audio_element_metadata.mutable_audio_substream_ids()->Add(kMonoSubstreamId);
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), Not(IsOk()));
+}
+
+TEST(Generate, GeneratesFirstOrderAmbisonics) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  FillFirstOrderAmbisonicsMetadata(*audio_element_metadatas.Add());
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  const auto& audio_element_with_data = output_obus.at(kAudioElementId);
+  EXPECT_THAT(audio_element_with_data.obu.GetAudioElementType(),
+              AudioElementObu::kAudioElementSceneBased);
+  EXPECT_THAT(audio_element_with_data.obu.audio_substream_ids_,
+              ElementsAre(0, 1, 2, 3));
+  EXPECT_EQ(
+      audio_element_with_data.substream_id_to_labels,
+      SubstreamIdLabelsMap({{0, {kA0}}, {1, {kA1}}, {2, {kA2}}, {3, {kA3}}}));
+  const auto& ambisonics_config =
+      GetConfigForAudioElementIdExpectOk<AmbisonicsConfig>(kAudioElementId,
+                                                           output_obus);
+  EXPECT_EQ(ambisonics_config.GetAmbisonicsMode(),
+            AmbisonicsConfig::kAmbisonicsModeMono);
+  const auto* ambisonics_mono_config =
+      std::get_if<AmbisonicsMonoConfig>(&ambisonics_config.ambisonics_config);
+  ASSERT_NE(ambisonics_mono_config, nullptr);
+  EXPECT_EQ(ambisonics_mono_config->GetOutputChannelCount(), 4);
+  EXPECT_EQ(ambisonics_mono_config->GetSubstreamCount(), 4);
+  EXPECT_THAT(ambisonics_mono_config->GetChannelMappingView(),
+              ElementsAre(0, 1, 2, 3));
+}
+
+TEST(Generate, FirstOrderMonoAmbisonicsLargeSubstreamIds) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
+        reserved: 0
+        codec_config_id: 200
+        audio_substream_ids: [ 1000, 2000, 3000, 4000 ]
+        ambisonics_config {
+          ambisonics_mode: AMBISONICS_MODE_MONO
+          ambisonics_mono_config {
+            output_channel_count: 4
+            substream_count: 4
+            channel_mapping: [ 0, 1, 2, 3 ]
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
+      {1000, {kA0}}, {2000, {kA1}}, {3000, {kA2}}, {4000, {kA3}}};
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  EXPECT_EQ(output_obus.at(kAudioElementId).substream_id_to_labels,
+            kExpectedSubstreamIdToLabels);
+}
+
+TEST(Generate, FirstOrderMonoAmbisonicsArbitraryOrder) {
+  AudioElementObuMetadatas audio_element_metadatas;
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
+        reserved: 0
+        codec_config_id: 200
+        audio_substream_ids: [ 100, 101, 102, 103 ]
+        ambisonics_config {
+          ambisonics_mode: AMBISONICS_MODE_MONO
+          ambisonics_mono_config {
+            output_channel_count: 4
+            substream_count: 4
+            channel_mapping: [ 3, 1, 0, 2 ]
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
+      {103, {kA0}}, {101, {kA1}}, {100, {kA2}}, {102, {kA3}}};
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  EXPECT_EQ(output_obus.at(kAudioElementId).substream_id_to_labels,
+            kExpectedSubstreamIdToLabels);
+}
+
+TEST(Generate, SubstreamWithMultipleAmbisonicsChannelNumbers) {
+  AudioElementObuMetadatas audio_element_metadatas;
+
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
+        reserved: 0
+        codec_config_id: 200
+        audio_substream_ids: [ 100, 101, 102 ]
+        ambisonics_config {
+          ambisonics_mode: AMBISONICS_MODE_MONO
+          ambisonics_mono_config {
+            output_channel_count: 4
+            substream_count: 3
+            channel_mapping: [ 0, 2, 1, 0 ]
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  EXPECT_EQ(
+      output_obus.at(kAudioElementId).substream_id_to_labels,
+      SubstreamIdLabelsMap({{100, {kA0, kA3}}, {102, {kA1}}, {101, {kA2}}}));
+}
+
+TEST(Generate, MixedFirstOrderMonoAmbisonics) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
+        reserved: 0
+        codec_config_id: 200
+        audio_substream_ids: [ 1000, 2000, 3000 ]
+        ambisonics_config {
+          ambisonics_mode: AMBISONICS_MODE_MONO
+          ambisonics_mono_config {
+            output_channel_count: 4
+            substream_count: 3
+            channel_mapping: [ 0, 1, 2, 255 ]
+          }
+        }
+      )pb",
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  EXPECT_EQ(
+      output_obus.at(kAudioElementId).substream_id_to_labels,
+      SubstreamIdLabelsMap({{1000, {kA0}}, {2000, {kA1}}, {3000, {kA2}}}));
+}
+
+TEST(Generate, ThirdOrderMonoAmbisonics) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  constexpr std::array<uint32_t, 16> kSubstreamIds = {
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  constexpr std::array<uint8_t, 16> kChannelMapping = {
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  auto& audio_element_metadata = *audio_element_metadatas.Add();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        audio_element_id: 300
+        audio_element_type: AUDIO_ELEMENT_SCENE_BASED
+        reserved: 0
+        codec_config_id: 200
+        ambisonics_config {
+          ambisonics_mode: AMBISONICS_MODE_MONO
+          ambisonics_mono_config {
+            output_channel_count: 16
+            substream_count: 16
+          }
+        }
+      )pb",
+      &audio_element_metadata));
+  audio_element_metadata.mutable_audio_substream_ids()->Add(
+      kSubstreamIds.begin(), kSubstreamIds.end());
+  audio_element_metadata.mutable_ambisonics_config()
+      ->mutable_ambisonics_mono_config()
+      ->mutable_channel_mapping()
+      ->Add(kChannelMapping.begin(), kChannelMapping.end());
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  EXPECT_EQ(output_obus.at(kAudioElementId).substream_id_to_labels,
+            SubstreamIdLabelsMap({{0, {kA0}},
+                                  {1, {kA1}},
+                                  {2, {kA2}},
+                                  {3, {kA3}},
+                                  {4, {kA4}},
+                                  {5, {kA5}},
+                                  {6, {kA6}},
+                                  {7, {kA7}},
+                                  {8, {kA8}},
+                                  {9, {kA9}},
+                                  {10, {kA10}},
+                                  {11, {kA11}},
+                                  {12, {kA12}},
+                                  {13, {kA13}},
+                                  {14, {kA14}},
+                                  {15, {kA15}}}));
+}
+
+TEST(Generate, FillsAudioElementWithDataFields) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  const SubstreamIdLabelsMap kExpectedSubstreamIdToLabels = {
+      {kMonoSubstreamId, {kMono}}, {kL2SubstreamId, {kL2}}};
+  const std::vector<ChannelNumbers> kExpectedChannelNumbersForLayer = {
+      {.surround = 1, .lfe = 0, .height = 0, .bottom = 0},
+      {.surround = 2, .lfe = 0, .height = 0, .bottom = 0}};
+  FillTwoLayerStereoMetadata(*audio_element_metadatas.Add());
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+
+  AudioElementsById output_obus;
+  AudioElementGenerator generator(audio_element_metadatas);
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  const auto& audio_element_with_data = output_obus.at(kAudioElementId);
   EXPECT_EQ(audio_element_with_data.substream_id_to_labels,
             kExpectedSubstreamIdToLabels);
   EXPECT_EQ(audio_element_with_data.channel_numbers_for_layers,
             kExpectedChannelNumbersForLayer);
-  ASSERT_TRUE(audio_element_with_data.label_to_output_gain.contains(kL2));
-  EXPECT_FLOAT_EQ(audio_element_with_data.label_to_output_gain.at(kL2),
-                  128.0 - 1 / 256.0);
+  EXPECT_THAT(audio_element_with_data.label_to_output_gain,
+              Contains(Pair(kL2, FloatEq(128.0 - 1 / 256.0))));
 }
 
-TEST_F(AudioElementGeneratorTest, DeprecatedLoudspeakerLayoutIsNotSupported) {
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+TEST(Generate, DeprecatedLoudspeakerLayoutIsNotSupported) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
         audio_element_id: 300
         audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
         reserved: 0
         codec_config_id: 200
-        num_substreams: 1
         audio_substream_ids: [ 99 ]
-        num_parameters: 0
         scalable_channel_layout_config {
-          num_layers: 1
           reserved: 0
           channel_audio_layer_configs {
             deprecated_loudspeaker_layout: 1  # Stereo
@@ -536,25 +714,27 @@ TEST_F(AudioElementGeneratorTest, DeprecatedLoudspeakerLayoutIsNotSupported) {
           }
         }
       )pb",
-      audio_element_metadata_.Add()));
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
 
-  AudioElementGenerator generator(audio_element_metadata_);
-
-  EXPECT_FALSE(generator.Generate(codec_config_obus_, output_obus_).ok());
+  AudioElementsById output_obus;
+  AudioElementGenerator generator(audio_element_metadatas);
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), Not(IsOk()));
+  EXPECT_TRUE(output_obus.empty());
 }
 
-TEST_F(AudioElementGeneratorTest, DefaultLoudspeakerLayoutIsNotSupported) {
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+TEST(Generate, DefaultLoudspeakerLayoutIsNotSupported) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
         audio_element_id: 300
         audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
         reserved: 0
         codec_config_id: 200
-        num_substreams: 1
         audio_substream_ids: [ 99 ]
-        num_parameters: 0
         scalable_channel_layout_config {
-          num_layers: 1
           reserved: 0
           channel_audio_layer_configs {
             # loudspeaker_layout: LOUDSPEAKER_LAYOUT_STEREO
@@ -566,27 +746,25 @@ TEST_F(AudioElementGeneratorTest, DefaultLoudspeakerLayoutIsNotSupported) {
           }
         }
       )pb",
-      audio_element_metadata_.Add()));
+      audio_element_metadatas.Add()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementsById output_obus;
+  AudioElementGenerator generator(audio_element_metadatas);
 
-  AudioElementGenerator generator(audio_element_metadata_);
-
-  EXPECT_FALSE(generator.Generate(codec_config_obus_, output_obus_).ok());
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), Not(IsOk()));
+  EXPECT_TRUE(output_obus.empty());
 }
 
-void AddTwoLayer7_1_0_And7_1_4(::google::protobuf::RepeatedPtrField<
-                               iamf_tools_cli_proto::AudioElementObuMetadata>&
-                                   audio_element_metadata) {
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+void FillTwoLayer7_1_0_And7_1_4(
+    AudioElementObuMetadata& audio_element_metadata) {
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
-        audio_element_id: 300
         audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
         reserved: 0
-        codec_config_id: 200
-        num_substreams: 7
         audio_substream_ids: [ 700, 701, 702, 703, 704, 740, 741 ]
-        num_parameters: 0
         scalable_channel_layout_config {
-          num_layers: 2
           reserved: 0
           channel_audio_layer_configs {
             loudspeaker_layout: LOUDSPEAKER_LAYOUT_7_1_CH
@@ -606,13 +784,16 @@ void AddTwoLayer7_1_0_And7_1_4(::google::protobuf::RepeatedPtrField<
           }
         }
       )pb",
-      audio_element_metadata.Add()));
+      &audio_element_metadata));
+  audio_element_metadata.set_audio_element_id(kAudioElementId);
+  audio_element_metadata.set_codec_config_id(kCodecConfigId);
 }
 
-TEST_F(AudioElementGeneratorTest, GeneratesDemixingParameterDefinition) {
-  AddTwoLayer7_1_0_And7_1_4(audio_element_metadata_);
-  audio_element_metadata_.at(0).set_num_parameters(1);
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+TEST(Generate, GeneratesDemixingParameterDefinition) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  auto& audio_element_metadata = *audio_element_metadatas.Add();
+  FillTwoLayer7_1_0_And7_1_4(audio_element_metadata);
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
         param_definition_type: PARAM_DEFINITION_TYPE_DEMIXING
         demixing_param: {
@@ -622,7 +803,6 @@ TEST_F(AudioElementGeneratorTest, GeneratesDemixingParameterDefinition) {
             param_definition_mode: 0
             reserved: 10
             duration: 8
-            num_subblocks: 1
             constant_subblock_duration: 8
           }
           default_demixing_info_parameter_data: {
@@ -633,17 +813,16 @@ TEST_F(AudioElementGeneratorTest, GeneratesDemixingParameterDefinition) {
           reserved: 12
         }
       )pb",
-      audio_element_metadata_.at(0).add_audio_element_params()));
-
+      audio_element_metadata.add_audio_element_params()));
   // Configure matching expected values.
   DemixingParamDefinition expected_demixing_param_definition;
   expected_demixing_param_definition.parameter_id_ = 998;
   expected_demixing_param_definition.parameter_rate_ = 48000;
-  expected_demixing_param_definition.param_definition_mode_ = 0;
+  expected_demixing_param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParamDefinition;
   expected_demixing_param_definition.duration_ = 8;
   expected_demixing_param_definition.constant_subblock_duration_ = 8;
   expected_demixing_param_definition.reserved_ = 10;
-
   auto& expected_default_demixing_info_parameter_data =
       expected_demixing_param_definition.default_demixing_info_parameter_data_;
   // `DemixingInfoParameterData` in the IAMF spec.
@@ -653,63 +832,68 @@ TEST_F(AudioElementGeneratorTest, GeneratesDemixingParameterDefinition) {
   // Extension portion of `DefaultDemixingInfoParameterData` in the IAMF spec.
   expected_default_demixing_info_parameter_data.default_w = 2;
   expected_default_demixing_info_parameter_data.reserved_for_future_use = 12;
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
 
-  const AudioElementParam kExpectedAudioElementParam = {
-      expected_demixing_param_definition};
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
 
-  // Generate and validate the parameter-related information matches expected
-  // results.
-  AudioElementGenerator generator(audio_element_metadata_);
-  EXPECT_THAT(generator.Generate(codec_config_obus_, output_obus_), IsOk());
-
-  const auto& obu = output_obus_.at(kAudioElementId).obu;
-  EXPECT_EQ(obu.audio_element_params_.size(), 1);
-  ASSERT_FALSE(obu.audio_element_params_.empty());
-  EXPECT_EQ(output_obus_.at(kAudioElementId).obu.audio_element_params_.front(),
-            kExpectedAudioElementParam);
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  EXPECT_THAT(
+      output_obus.at(kAudioElementId).obu.audio_element_params_,
+      ElementsAre(AudioElementParam{expected_demixing_param_definition}));
 }
 
-TEST_F(AudioElementGeneratorTest, MissingParamDefinitionTypeIsNotSupported) {
-  AddTwoLayer7_1_0_And7_1_4(audio_element_metadata_);
-  audio_element_metadata_.at(0).set_num_parameters(1);
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+TEST(Generate, MissingParamDefinitionTypeIsNotSupported) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  auto& audio_element_metadata = *audio_element_metadatas.Add();
+  FillTwoLayer7_1_0_And7_1_4(audio_element_metadata);
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
         # `param_definition_type` is omitted.
         # param_definition_type: PARAM_DEFINITION_TYPE_DEMIXING
       )pb",
-      audio_element_metadata_.at(0).add_audio_element_params()));
+      audio_element_metadata.add_audio_element_params()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
 
-  AudioElementGenerator generator(audio_element_metadata_);
-  EXPECT_FALSE(generator.Generate(codec_config_obus_, output_obus_).ok());
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), Not(IsOk()));
+  EXPECT_TRUE(output_obus.empty());
 }
 
-TEST_F(AudioElementGeneratorTest, DeprecatedParamDefinitionTypeIsNotSupported) {
-  AddTwoLayer7_1_0_And7_1_4(audio_element_metadata_);
-  audio_element_metadata_.at(0).set_num_parameters(1);
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+TEST(Generate, DeprecatedParamDefinitionTypeIsNotSupported) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  auto& audio_element_metadata = *audio_element_metadatas.Add();
+  FillTwoLayer7_1_0_And7_1_4(audio_element_metadata);
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
         deprecated_param_definition_type: 1  # PARAMETER_DEFINITION_DEMIXING
       )pb",
-      audio_element_metadata_.at(0).add_audio_element_params()));
+      audio_element_metadata.add_audio_element_params()));
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+  AudioElementsById output_obus;
 
-  AudioElementGenerator generator(audio_element_metadata_);
-  EXPECT_FALSE(generator.Generate(codec_config_obus_, output_obus_).ok());
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), Not(IsOk()));
+  EXPECT_TRUE(output_obus.empty());
 }
 
-TEST_F(AudioElementGeneratorTest, GeneratesReconGainParameterDefinition) {
-  // Recon gain requires an associated lossy codec (e.g. Opus or AAC).
-  codec_config_obus_.clear();
-  AddOpusCodecConfigWithId(kCodecConfigId, codec_config_obus_);
-
-  AddTwoLayer7_1_0_And7_1_4(audio_element_metadata_);
-
+TEST(Generate, GeneratesReconGainParameterDefinition) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  auto& audio_element_metadata = *audio_element_metadatas.Add();
+  FillTwoLayer7_1_0_And7_1_4(audio_element_metadata);
   // Reconfigure the audio element to add a recon gain parameter.
-  auto& audio_element_metadata = audio_element_metadata_.at(0);
-  audio_element_metadata.set_num_parameters(1);
   audio_element_metadata.mutable_scalable_channel_layout_config()
       ->mutable_channel_audio_layer_configs(1)
       ->set_recon_gain_is_present_flag(true);
-  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+  ASSERT_TRUE(TextFormat::ParseFromString(
       R"pb(
         param_definition_type: PARAM_DEFINITION_TYPE_RECON_GAIN
         recon_gain_param: {
@@ -719,7 +903,6 @@ TEST_F(AudioElementGeneratorTest, GeneratesReconGainParameterDefinition) {
             param_definition_mode: 0
             reserved: 10
             duration: 8
-            num_subblocks: 1
             constant_subblock_duration: 8
           }
         }
@@ -730,24 +913,60 @@ TEST_F(AudioElementGeneratorTest, GeneratesReconGainParameterDefinition) {
       kAudioElementId);
   expected_recon_gain_param_definition.parameter_id_ = 998;
   expected_recon_gain_param_definition.parameter_rate_ = 48000;
-  expected_recon_gain_param_definition.param_definition_mode_ = 0;
+  expected_recon_gain_param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParamDefinition;
   expected_recon_gain_param_definition.duration_ = 8;
   expected_recon_gain_param_definition.constant_subblock_duration_ = 8;
   expected_recon_gain_param_definition.reserved_ = 10;
 
-  const AudioElementParam kExpectedAudioElementParam = {
-      expected_recon_gain_param_definition};
+  CodecConfigsById codec_config_obus;
+  // Recon gain requires an associated lossy codec (e.g. Opus or AAC).
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_config_obus);
 
-  // Generate and validate the parameter-related information matches expected
-  // results.
-  AudioElementGenerator generator(audio_element_metadata_);
-  EXPECT_THAT(generator.Generate(codec_config_obus_, output_obus_), IsOk());
+  AudioElementsById output_obus;
+  AudioElementGenerator generator(audio_element_metadatas);
 
-  const auto& obu = output_obus_.at(kAudioElementId).obu;
-  EXPECT_EQ(obu.audio_element_params_.size(), 1);
-  ASSERT_FALSE(obu.audio_element_params_.empty());
-  EXPECT_EQ(output_obus_.at(kAudioElementId).obu.audio_element_params_.front(),
-            kExpectedAudioElementParam);
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  EXPECT_THAT(
+      output_obus.at(kAudioElementId).obu.audio_element_params_,
+      ElementsAre(AudioElementParam{expected_recon_gain_param_definition}));
+}
+
+TEST(Generate, IgnoresDeprecatedParamDefinitionSizeField) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  auto& audio_element_metadata = *audio_element_metadatas.Add();
+  FillFirstOrderAmbisonicsMetadata(audio_element_metadata);
+  auto* audio_element_param =
+      audio_element_metadata.mutable_audio_element_params()->Add();
+  audio_element_param->set_param_definition_type(
+      iamf_tools_cli_proto::PARAM_DEFINITION_TYPE_RESERVED_255);
+  // Corrupt the `num_parameters` field.
+  constexpr absl::string_view kParamDefinitionBytes = "abc";
+  const auto kInconsistentParamDefinitionSize = 9999;
+  audio_element_param->mutable_param_definition_extension()
+      ->set_param_definition_size(kInconsistentParamDefinitionSize);
+  audio_element_param->mutable_param_definition_extension()
+      ->set_param_definition_bytes(kParamDefinitionBytes);
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  // The field is deprecated and ignored, the actual number of parameters are
+  // set based on the `param_definition_bytes` field.
+  ExtendedParamDefinition expected_extended_param_definition(
+      ParamDefinition::kParameterDefinitionReservedEnd);
+  expected_extended_param_definition.param_definition_bytes_ = {
+      kParamDefinitionBytes.begin(), kParamDefinitionBytes.end()};
+  EXPECT_THAT(
+      output_obus.at(kAudioElementId).obu.audio_element_params_,
+      ElementsAre(AudioElementParam{expected_extended_param_definition}));
 }
 
 }  // namespace

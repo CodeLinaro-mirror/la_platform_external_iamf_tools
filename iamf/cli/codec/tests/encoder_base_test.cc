@@ -22,15 +22,19 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_frame_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
+#include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/obu_header.h"
+#include "iamf/obu/substream_channel_count.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
 
 using testing::Return;
 
@@ -40,13 +44,12 @@ constexpr bool kDontValidateCodecDelay = false;
 
 class MockEncoder : public EncoderBase {
  public:
-  MockEncoder()
-      : EncoderBase(CodecConfigObu(ObuHeader(), kCodecConfigId, CodecConfig()),
-                    0) {}
+  MockEncoder(const CodecConfigObu& codec_config_obu)
+      : EncoderBase(codec_config_obu, SubstreamChannelCount::MakeSingular()) {}
 
   MOCK_METHOD(
       absl::Status, EncodeAudioFrame,
-      (int input_bit_depth, const std::vector<std::vector<int32_t>>& samples,
+      (const std::vector<std::vector<int32_t>>& samples,
        std::unique_ptr<AudioFrameWithData> partial_audio_frame_with_data),
       (override));
 
@@ -56,7 +59,9 @@ class MockEncoder : public EncoderBase {
 };
 
 TEST(EncoderBaseTest, InitializeSucceeds) {
-  MockEncoder encoder;
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_configs);
+  MockEncoder encoder(codec_configs.at(kCodecConfigId));
   EXPECT_CALL(encoder, InitializeEncoder()).WillOnce(Return(absl::OkStatus()));
   EXPECT_CALL(encoder, SetNumberOfSamplesToDelayAtStart(kValidateCodecDelay))
       .WillOnce(Return(absl::OkStatus()));
@@ -65,7 +70,9 @@ TEST(EncoderBaseTest, InitializeSucceeds) {
 }
 
 TEST(EncoderBaseTest, InitializeFailsWhenInitializeEncoderFails) {
-  MockEncoder encoder;
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_configs);
+  MockEncoder encoder(codec_configs.at(kCodecConfigId));
   EXPECT_CALL(encoder, InitializeEncoder())
       .WillOnce(Return(absl::UnknownError("")));
 
@@ -75,7 +82,9 @@ TEST(EncoderBaseTest, InitializeFailsWhenInitializeEncoderFails) {
 
 TEST(EncoderBaseTest,
      InitializePropagatesValidatePreSkipToSetNumberOfSamplesToDelayAtStart) {
-  MockEncoder encoder;
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_configs);
+  MockEncoder encoder(codec_configs.at(kCodecConfigId));
   EXPECT_CALL(encoder,
               SetNumberOfSamplesToDelayAtStart(kDontValidateCodecDelay));
 
@@ -83,7 +92,9 @@ TEST(EncoderBaseTest,
 }
 
 TEST(EncoderBaseTest, SetNumberOfSamplesToDelayAtStartDefaultsToSuccess) {
-  MockEncoder encoder;
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_configs);
+  MockEncoder encoder(codec_configs.at(kCodecConfigId));
   EXPECT_CALL(encoder, SetNumberOfSamplesToDelayAtStart(kValidateCodecDelay));
 
   EXPECT_THAT(encoder.Initialize(kValidateCodecDelay), IsOk());
@@ -91,7 +102,9 @@ TEST(EncoderBaseTest, SetNumberOfSamplesToDelayAtStartDefaultsToSuccess) {
 
 TEST(EncoderBaseTest,
      InitializeFailsWhenSetNumberOfSamplesToDelayAtStartFails) {
-  MockEncoder encoder;
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_configs);
+  MockEncoder encoder(codec_configs.at(kCodecConfigId));
   EXPECT_CALL(encoder, InitializeEncoder()).WillOnce(Return(absl::OkStatus()));
   EXPECT_CALL(encoder, SetNumberOfSamplesToDelayAtStart(kValidateCodecDelay))
       .WillOnce(Return(absl::UnknownError("")));
@@ -101,7 +114,9 @@ TEST(EncoderBaseTest,
 }
 
 TEST(EncoderBaseTest, FinalizeAndPopAppendNothingWhenNoFramesAvailable) {
-  MockEncoder encoder;
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_configs);
+  MockEncoder encoder(codec_configs.at(kCodecConfigId));
 
   // Expect the returned `audio_frames` is just the same as before calling
   // `Finalize()` and `Pop()`, because we know an empty list
@@ -138,7 +153,9 @@ TEST(EncoderBaseTest, FinalizeAndPopAppendNothingWhenNoFramesAvailable) {
 }
 
 TEST(EncoderBaseTest, DefaultZeroNumberOfSamplesToDelayAtStart) {
-  MockEncoder encoder;
+  CodecConfigsById codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, codec_configs);
+  MockEncoder encoder(codec_configs.at(kCodecConfigId));
 
   EXPECT_EQ(encoder.GetNumberOfSamplesToDelayAtStart(), 0);
 }

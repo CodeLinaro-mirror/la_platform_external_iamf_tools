@@ -26,7 +26,7 @@
 
 namespace iamf_tools {
 
-/*!\brief Abstract class representing a buffer to read bit from.
+/*!\brief Abstract class representing a buffer to read bits from.
  *
  * Concrete subclasses should hold the actual storage of the data and
  * implement `LoadBytesToBuffer()` to handle how data are loaded from the
@@ -100,12 +100,34 @@ class ReadBitBuffer {
    */
   absl::Status ReadSigned16(int16_t& output);
 
+  /*!\brief Reads the signed 8 bit integer from the read buffer.
+   *
+   * \param output Signed 8 bit integer will be written here.
+   * \return `absl::OkStatus()` on success.  `absl::ResourceExhaustedError()` if
+   *         the buffer is exhausted before the signed 8 is fully read and
+   *         source does not have the requisite data to complete the signed 8.
+   *         `absl::InvalidArgumentError()` if the buffer's bit offset is
+   *         negative.
+   */
+  absl::Status ReadSigned8(int8_t& output);
+
+  /*!\brief Reads the signed 9 bit integer from the read buffer.
+   *
+   * \param output Signed 9 bit integer will be written here.
+   * \return `absl::OkStatus()` on success.  `absl::ResourceExhaustedError()` if
+   *         the buffer is exhausted before the signed 9 is fully read and
+   *         source does not have the requisite data to complete the signed 9.
+   *         `absl::InvalidArgumentError()` if the buffer's bit offset is
+   *         negative.
+   */
+  absl::Status ReadSigned9(int16_t& output);
+
   /*!\brief Reads a null terminated string from the read buffer.
    *
    * \param output String will be written here.
    * \return `absl::OkStatus()` on success. `absl::InvalidArgumentError()` if
    *         the string is not terminated within `kIamfMaxStringSize` bytes.
-   *         `absl::Status::kResourceExhausted` if the buffer is exhausted
+   *         `absl::ResourceExhaustedError()` if the buffer is exhausted
    *         before the string is terminated and source does not have the
    *         requisite data to complete the string. Other specific statuses on
    *         failure.
@@ -189,13 +211,11 @@ class ReadBitBuffer {
    */
   bool IsDataAvailable() const;
 
-  /*!\brief Checks whether num_bytes_requested can be read.
+  /*!\brief Returns the number of bytes available in the buffer.
    *
-   * \param num_bytes_requested Desired number of bytes to read.
-   * \return `true` if the buffer has enough data to read the requested bytes.
-   *         `false` otherwise.
+   * \return Number of bytes available in the buffer.
    */
-  bool CanReadBytes(int64_t num_bytes_requested) const;
+  int64_t NumBytesAvailable() const;
 
   /*!\brief Returns the next reading position of the source in bits.
    *
@@ -205,12 +225,24 @@ class ReadBitBuffer {
 
   /*!\brief Moves the next reading position in bits of the source.
    *
+   * It is OK to move exactly to the end of the source, in which case further
+   * reads will fail, until the reading position is moved back, or additional
+   * data is provided.
+   *
    * \param position Requested position in bits to move to.
    * \return `absl::OkStatus()` on success. `absl::ResourceExhaustedError()` if
    *         the buffer runs out of data. `absl::InvalidArgumentError()` if
    *         the requested position is negative.
    */
   absl::Status Seek(int64_t position);
+
+  /*!\brief Consumes and ignores `num_bytes` bytes from the source.
+   *
+   * \param num_bytes Number of bytes to ignore.
+   * \return `absl::OkStatus()` on success. `absl::ResourceExhaustedError()` if
+   *         the buffer runs out of data.
+   */
+  absl::Status IgnoreBytes(int64_t num_bytes);
 
  protected:
   /*!\brief Constructor.
@@ -319,7 +351,7 @@ class MemoryBasedReadBitBuffer : public ReadBitBuffer {
 
 /*!\brief File-based read bit buffer.
  *
- * The file is read and buffer loaded only when necessary.
+ * The file is read and the buffer is loaded only when necessary.
  */
 class FileBasedReadBitBuffer : public ReadBitBuffer {
  public:

@@ -26,6 +26,8 @@ namespace {
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
 using ::testing::IsEmpty;
+using ::testing::Not;
+using ::testing::Values;
 
 using enum ChannelLabel::Label;
 using enum ChannelAudioLayerConfig::ExpandedLoudspeakerLayout;
@@ -63,21 +65,33 @@ TEST(GetDemixedLabel, SucceedsForDemixed7_1_4) {
   EXPECT_THAT(ChannelLabel::GetDemixedLabel(kRtb4), IsOkAndHolds(kDemixedRtb4));
 }
 
-TEST(GetDemixedLabel, InvalidForL2) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedLabel(kL2).ok());
+using GetDemixedLabelInvalidTest =
+    ::testing::TestWithParam<ChannelLabel::Label>;
+
+TEST_P(GetDemixedLabelInvalidTest, InvalidLabelsReturnError) {
+  EXPECT_THAT(ChannelLabel::GetDemixedLabel(GetParam()), Not(IsOk()));
 }
 
-TEST(GetDemixedLabel, InvalidForCentre) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedLabel(kCentre).ok());
-}
+INSTANTIATE_TEST_SUITE_P(GetDemixedLabelInvaldForAmbisonicsChannels,
+                         GetDemixedLabelInvalidTest,
+                         Values(kA0, kA3, kA15, kA24));
 
-TEST(GetDemixedLabel, InvalidForLFE) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedLabel(kCentre).ok());
-}
+INSTANTIATE_TEST_SUITE_P(GetDemixedLabelInvalidForCertainChannel,
+                         GetDemixedLabelInvalidTest,
+                         Values(kL2, kCentre, kLFE));
 
-TEST(GetDemixedLabel, InvalidForAmbisonics) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedLabel(kA0).ok());
-}
+INSTANTIATE_TEST_SUITE_P(GetDemixedLabelInvalidFor9_1_6Family,
+                         GetDemixedLabelInvalidTest,
+                         Values(kFLc, kFRc, kSiL, kSiR));
+
+INSTANTIATE_TEST_SUITE_P(GetDemixedLabelInvalidFor10_2_9_3Family,
+                         GetDemixedLabelInvalidTest,
+                         Values(kBC, kLFE2, kTpFC, kTpC, kTpBC, kBtFC, kBtFL,
+                                kBtFR));
+
+INSTANTIATE_TEST_SUITE_P(GetDemixedLabelInvalidFor7_1_5_4Family,
+                         GetDemixedLabelInvalidTest,
+                         Values(kTpC, kBtFL, kBtFR, kBtBL, kBtBR));
 
 TEST(AmbisonicsChannelNumberToLabel, SucceedsForZerothOrderAmbisonics) {
   constexpr int kFirstZerothOrderAmbisonicsChannel = 0;
@@ -100,23 +114,23 @@ TEST(AmbisonicsChannelNumberToLabel, SucceedsForFourthOrderAmbisonics) {
 TEST(AmbisonicsChannelNumberToLabel, InvalidForFifthOrderAmbisonics) {
   constexpr int kFirstFifthOrderAmbisonicsChannel = 25;
   constexpr int kLastFifthOrderAmbisonicsChannel = 35;
-  EXPECT_FALSE(ChannelLabel::AmbisonicsChannelNumberToLabel(
-                   kFirstFifthOrderAmbisonicsChannel)
-                   .ok());
-  EXPECT_FALSE(ChannelLabel::AmbisonicsChannelNumberToLabel(
-                   kLastFifthOrderAmbisonicsChannel)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::AmbisonicsChannelNumberToLabel(
+                  kFirstFifthOrderAmbisonicsChannel),
+              Not(IsOk()));
+  EXPECT_THAT(ChannelLabel::AmbisonicsChannelNumberToLabel(
+                  kLastFifthOrderAmbisonicsChannel),
+              Not(IsOk()));
 }
 
 TEST(AmbisonicsChannelNumberToLabel, InvalidForFourteenthOrderAmbisonics) {
   constexpr int kFirstFourteenthOrderAmbisonicsChannel = 196;
   constexpr int kLastFourteenthOrderAmbisonicsChannel = 224;
-  EXPECT_FALSE(ChannelLabel::AmbisonicsChannelNumberToLabel(
-                   kFirstFourteenthOrderAmbisonicsChannel)
-                   .ok());
-  EXPECT_FALSE(ChannelLabel::AmbisonicsChannelNumberToLabel(
-                   kLastFourteenthOrderAmbisonicsChannel)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::AmbisonicsChannelNumberToLabel(
+                  kFirstFourteenthOrderAmbisonicsChannel),
+              Not(IsOk()));
+  EXPECT_THAT(ChannelLabel::AmbisonicsChannelNumberToLabel(
+                  kLastFourteenthOrderAmbisonicsChannel),
+              Not(IsOk()));
 }
 
 TEST(LookupEarChannelOrderFromScalableLoudspeakerLayout,
@@ -128,28 +142,28 @@ TEST(LookupEarChannelOrderFromScalableLoudspeakerLayout,
 
 TEST(LookupEarChannelOrderFromScalableLoudspeakerLayout,
      FailsForReservedLayouts10Through14) {
-  EXPECT_FALSE(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
-                   kLayoutReserved10, kNoExpandedLayout)
-                   .ok());
-  EXPECT_FALSE(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
-                   kLayoutReserved11, kNoExpandedLayout)
-                   .ok());
-  EXPECT_FALSE(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
-                   kLayoutReserved12, kNoExpandedLayout)
-                   .ok());
-  EXPECT_FALSE(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
-                   kLayoutReserved13, kNoExpandedLayout)
-                   .ok());
-  EXPECT_FALSE(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
-                   kLayoutReserved14, kNoExpandedLayout)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
+                  kLayoutReserved10, kNoExpandedLayout),
+              Not(IsOk()));
+  EXPECT_THAT(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
+                  kLayoutReserved11, kNoExpandedLayout),
+              Not(IsOk()));
+  EXPECT_THAT(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
+                  kLayoutReserved12, kNoExpandedLayout),
+              Not(IsOk()));
+  EXPECT_THAT(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
+                  kLayoutReserved13, kNoExpandedLayout),
+              Not(IsOk()));
+  EXPECT_THAT(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
+                  kLayoutReserved14, kNoExpandedLayout),
+              Not(IsOk()));
 }
 
 TEST(LookupEarChannelOrderFromScalableLoudspeakerLayout,
      InvalidWhenExpandedLayoutIsInconsistent) {
-  EXPECT_FALSE(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
-                   ChannelAudioLayerConfig::kLayoutExpanded, kNoExpandedLayout)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::LookupEarChannelOrderFromScalableLoudspeakerLayout(
+                  ChannelAudioLayerConfig::kLayoutExpanded, kNoExpandedLayout),
+              Not(IsOk()));
 }
 
 struct ExpandedLayoutAndChannelOrderTestCase {
@@ -166,103 +180,167 @@ TEST_P(LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
               IsOkAndHolds(GetParam().ordered_labels));
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutLFE, LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutLFE,
-          {kOmitted, kOmitted, kOmitted, kLFE, kOmitted, kOmitted, kOmitted,
-           kOmitted, kOmitted, kOmitted, kOmitted, kOmitted}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutLFE,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutLFE,
+                              {kOmitted, kOmitted, kOmitted, kLFE, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    kExpandedLayoutStereoS,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoS,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kLs5, kRs5, kOmitted,
-           kOmitted, kOmitted, kOmitted}}}));
+INSTANTIATE_TEST_SUITE_P(kExpandedLayoutStereoS,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoS,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kLs5,
+                               kRs5, kOmitted, kOmitted, kOmitted, kOmitted}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoSS,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoSS,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kLss7, kRss7, kOmitted,
-           kOmitted, kOmitted, kOmitted, kOmitted, kOmitted}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoSS,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoSS,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kLss7,
+                               kRss7, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoRS,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoRS,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kLrs7,
-           kRrs7, kOmitted, kOmitted, kOmitted, kOmitted}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoRS,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoRS,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kLrs7, kRrs7, kOmitted, kOmitted,
+                               kOmitted, kOmitted}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoTF,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoTF,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kLtf4, kRtf4, kOmitted, kOmitted}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoTF,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoTF,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kLtf4, kRtf4,
+                               kOmitted, kOmitted}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoTB,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoTB,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kOmitted, kOmitted, kLtb4, kRtb4}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoTB,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoTB,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kLtb4, kRtb4}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoTop4Ch,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutTop4Ch,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kLtf4, kRtf4, kLtb4, kRtb4}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoTop4Ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutTop4Ch,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kLtf4, kRtf4,
+                               kLtb4, kRtb4}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereo9_1_6Ch,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayout9_1_6_ch,
-          {kFL, kFR, kFC, kLFE, kBL, kBR, kFLc, kFRc, kSiL, kSiR, kTpFL, kTpFR,
-           kTpBL, kTpBR, kTpSiL, kTpSiR}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereo9_1_6Ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayout9_1_6_ch,
+                              {kFL, kFR, kFC, kLFE, kBL, kBR, kFLc, kFRc, kSiL,
+                               kSiR, kTpFL, kTpFR, kTpBL, kTpBR, kTpSiL,
+                               kTpSiR}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoF,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoF,
-          {kFL, kFR, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoF,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoF,
+                              {kFL, kFR, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoSi,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoSi,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kSiL, kSiR, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kOmitted}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoSi,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoSi,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kSiL, kSiR,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutStereoTpSi,
-    LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutStereoTpSi,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kTpSiL, kTpSiR}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutStereoTpSi,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutStereoTpSi,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kTpSiL,
+                               kTpSiR}}));
 
-INSTANTIATE_TEST_SUITE_P(
-    ExpandedLayoutTp6ch, LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
-    ::testing::ValuesIn<ExpandedLayoutAndChannelOrderTestCase>(
-        {{kExpandedLayoutTop6Ch,
-          {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
-           kOmitted, kOmitted, kOmitted, kTpFL, kTpFR, kTpBL, kTpBR, kTpSiL,
-           kTpSiR}}}));
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutTp6ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutTop6Ch,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kTpFL, kTpFR, kTpBL, kTpBR, kTpSiL, kTpSiR}}));
+
+INSTANTIATE_TEST_SUITE_P(ExpandedLayout10_2_9_3,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayout10_2_9_3,
+                              {kFL,    kFR,    kFC,   kLFE,  kBL,   kBR,
+                               kFLc,   kFRc,   kBC,   kLFE2, kSiL,  kSiR,
+                               kTpFL,  kTpFR,  kTpFC, kTpC,  kTpBL, kTpBR,
+                               kTpSiL, kTpSiR, kTpBC, kBtFC, kBtFL, kBtFR}}));
+
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutLfePair,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutLfePair,
+                              {kOmitted, kOmitted, kOmitted, kLFE,     kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kLFE2,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted}}));
+
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutBottom3Ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutBottom3Ch,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kBtFC,    kBtFL,    kBtFR}}));
+
+INSTANTIATE_TEST_SUITE_P(ExpandedLayout7_1_5_4Ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayout7_1_5_4Ch,
+                              {kL7, kR7, kCentre, kLFE, kLss7, kRss7, kLrs7,
+                               kRrs7, kLtf4, kRtf4, kLtb4, kRtb4, kTpC, kBtFL,
+                               kBtFR, kBtBL, kBtBR}}));
+
+INSTANTIATE_TEST_SUITE_P(kExpandedLayoutBottom4Ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutBottom4Ch,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kBtFL, kBtFR,
+                               kBtBL, kBtBR}}));
+
+INSTANTIATE_TEST_SUITE_P(kExpandedLayoutTop1Ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutTop1Ch,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kTpC, kOmitted, kOmitted,
+                               kOmitted, kOmitted}}));
+
+INSTANTIATE_TEST_SUITE_P(ExpandedLayoutTop5Ch,
+                         LookupEarChannelOrderFromScalableLoudspeakerLayoutTest,
+                         Values<ExpandedLayoutAndChannelOrderTestCase>(
+                             {kExpandedLayoutTop5Ch,
+                              {kOmitted, kOmitted, kOmitted, kOmitted, kOmitted,
+                               kOmitted, kOmitted, kOmitted, kLtf4, kRtf4,
+                               kLtb4, kRtb4, kTpC, kOmitted, kOmitted, kOmitted,
+                               kOmitted}}));
 
 TEST(LookupLabelsToReconstructFromScalableLoudspeakerLayout,
      SucceedsForChannelBasedLayout) {
@@ -274,34 +352,34 @@ TEST(LookupLabelsToReconstructFromScalableLoudspeakerLayout,
 
 TEST(LookupLabelsToReconstructFromScalableLoudspeakerLayout,
      FailsForReservedLayouts10Through14) {
-  EXPECT_FALSE(
+  EXPECT_THAT(
       ChannelLabel::LookupLabelsToReconstructFromScalableLoudspeakerLayout(
-          kLayoutReserved10, kNoExpandedLayout)
-          .ok());
-  EXPECT_FALSE(
+          kLayoutReserved10, kNoExpandedLayout),
+      Not(IsOk()));
+  EXPECT_THAT(
       ChannelLabel::LookupLabelsToReconstructFromScalableLoudspeakerLayout(
-          kLayoutReserved11, kNoExpandedLayout)
-          .ok());
-  EXPECT_FALSE(
+          kLayoutReserved11, kNoExpandedLayout),
+      Not(IsOk()));
+  EXPECT_THAT(
       ChannelLabel::LookupLabelsToReconstructFromScalableLoudspeakerLayout(
-          kLayoutReserved12, kNoExpandedLayout)
-          .ok());
-  EXPECT_FALSE(
+          kLayoutReserved12, kNoExpandedLayout),
+      Not(IsOk()));
+  EXPECT_THAT(
       ChannelLabel::LookupLabelsToReconstructFromScalableLoudspeakerLayout(
-          kLayoutReserved13, kNoExpandedLayout)
-          .ok());
-  EXPECT_FALSE(
+          kLayoutReserved13, kNoExpandedLayout),
+      Not(IsOk()));
+  EXPECT_THAT(
       ChannelLabel::LookupLabelsToReconstructFromScalableLoudspeakerLayout(
-          kLayoutReserved14, kNoExpandedLayout)
-          .ok());
+          kLayoutReserved14, kNoExpandedLayout),
+      Not(IsOk()));
 }
 
 TEST(LookupLabelsToReconstructFromScalableLoudspeakerLayout,
      InvalidWhenExpandedLayoutIsInconsistent) {
-  EXPECT_FALSE(
+  EXPECT_THAT(
       ChannelLabel::LookupLabelsToReconstructFromScalableLoudspeakerLayout(
-          ChannelAudioLayerConfig::kLayoutExpanded, kNoExpandedLayout)
-          .ok());
+          ChannelAudioLayerConfig::kLayoutExpanded, kNoExpandedLayout),
+      Not(IsOk()));
 }
 
 using LookupLabelsToReconstructFromScalableLoudspeakerLayout =
@@ -318,13 +396,12 @@ TEST_P(LookupLabelsToReconstructFromScalableLoudspeakerLayout,
 INSTANTIATE_TEST_SUITE_P(
     BaseEnhancedProfileExpandedLayoutsReturnEmptySet,
     LookupLabelsToReconstructFromScalableLoudspeakerLayout,
-    ::testing::ValuesIn<ChannelAudioLayerConfig::ExpandedLoudspeakerLayout>(
-        {kExpandedLayoutLFE, kExpandedLayoutStereoS, kExpandedLayoutStereoSS,
-         kExpandedLayoutStereoRS, kExpandedLayoutStereoTF,
-         kExpandedLayoutStereoTB, kExpandedLayoutTop4Ch, kExpandedLayout3_0_ch,
-         kExpandedLayout9_1_6_ch, kExpandedLayoutStereoF,
-         kExpandedLayoutStereoSi, kExpandedLayoutStereoTpSi,
-         kExpandedLayoutTop6Ch}));
+    Values(kExpandedLayoutLFE, kExpandedLayoutStereoS, kExpandedLayoutStereoSS,
+           kExpandedLayoutStereoRS, kExpandedLayoutStereoTF,
+           kExpandedLayoutStereoTB, kExpandedLayoutTop4Ch,
+           kExpandedLayout3_0_ch, kExpandedLayout9_1_6_ch,
+           kExpandedLayoutStereoF, kExpandedLayoutStereoSi,
+           kExpandedLayoutStereoTpSi, kExpandedLayoutTop6Ch));
 
 TEST(GetDemixedChannelLabelForReconGain, SucceedsForL3) {
   EXPECT_THAT(ChannelLabel::GetDemixedChannelLabelForReconGain(kLayout3_1_2_ch,
@@ -417,29 +494,29 @@ TEST(GetDemixedChannelLabelForReconGain, SucceedsForRtb4) {
 }
 
 TEST(GetDemixedChannelLabelForReconGain, FailsForReconGainFlagC) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedChannelLabelForReconGain(kLayoutStereo,
-                                                                kReconGainFlagC)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::GetDemixedChannelLabelForReconGain(kLayoutStereo,
+                                                               kReconGainFlagC),
+              Not(IsOk()));
 }
 
 TEST(GetDemixedChannelLabelForReconGain, FailsForReconGainFlagLfe) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedChannelLabelForReconGain(
-                   kLayout5_1_ch, kReconGainFlagLfe)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::GetDemixedChannelLabelForReconGain(
+                  kLayout5_1_ch, kReconGainFlagLfe),
+              Not(IsOk()));
 }
 
 TEST(GetDemixedChannelLabelForReconGain,
      FailsForReconGainFlagLWithoutAppropriateLayout) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedChannelLabelForReconGain(kLayoutStereo,
-                                                                kReconGainFlagL)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::GetDemixedChannelLabelForReconGain(kLayoutStereo,
+                                                               kReconGainFlagL),
+              Not(IsOk()));
 }
 
 TEST(GetDemixedChannelLabelForReconGain,
      FailsForReconGainFlagRWithoutAppropriateLayout) {
-  EXPECT_FALSE(ChannelLabel::GetDemixedChannelLabelForReconGain(kLayoutMono,
-                                                                kReconGainFlagR)
-                   .ok());
+  EXPECT_THAT(ChannelLabel::GetDemixedChannelLabelForReconGain(kLayoutMono,
+                                                               kReconGainFlagR),
+              Not(IsOk()));
 }
 
 }  // namespace

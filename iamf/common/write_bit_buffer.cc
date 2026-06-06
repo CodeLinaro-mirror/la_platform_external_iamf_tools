@@ -12,6 +12,7 @@
 #include "iamf/common/write_bit_buffer.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -19,12 +20,11 @@
 #include <string>
 #include <vector>
 
-#include "absl/log/log.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "iamf/common/leb_generator.h"
-#include "iamf/common/utils/bit_buffer_util.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/obu/types.h"
 
@@ -162,16 +162,30 @@ absl::Status WriteBitBuffer::WriteUnsignedLiteral64(uint64_t data,
   return InternalWriteUnsigned(64, data, num_bits, bit_offset_, bit_buffer_);
 }
 
-// Writes a standard int8_t in two's complement form to the write buffer. No
-// special conversion needed as the raw value is in the correct format.
-absl::Status WriteBitBuffer::WriteSigned8(int8_t data) {
-  return WriteUnsignedLiteral((static_cast<uint32_t>(data)) & 0xff, 8);
-}
-
 // Writes a standard int16_t in two's complement form to the write buffer. No
 // special conversion needed as the raw value is in the correct format.
 absl::Status WriteBitBuffer::WriteSigned16(int16_t data) {
   return WriteUnsignedLiteral(static_cast<uint32_t>(data) & 0xffff, 16);
+}
+
+// Writes a standard int16_t in two's complement form to the write buffer. No
+// special conversion needed as the raw value is in the correct format.
+absl::Status WriteBitBuffer::WriteSigned9(int16_t data) {
+  if (data < -256 || data > 255) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Expected value in [-256, 255]; got ", data));
+  }
+  return WriteUnsignedLiteral(static_cast<uint32_t>(data) & 0x1ff, 9);
+}
+
+// Writes a standard int8_t in two's complement form to the write buffer. No
+// special conversion needed as the raw value is in the correct format.
+absl::Status WriteBitBuffer::WriteSigned8(int8_t data) {
+  return WriteUnsignedLiteral(static_cast<uint32_t>(data) & 0xff, 8);
+}
+
+absl::Status WriteBitBuffer::WriteBoolean(bool data) {
+  return WriteUnsignedLiteral(static_cast<uint32_t>(data), 1);
 }
 
 // Writes a null terminated C-style string to the buffer - including the null.
@@ -187,13 +201,13 @@ absl::Status WriteBitBuffer::WriteString(const std::string& data) {
     RETURN_IF_NOT_OK(WriteUnsignedLiteral(static_cast<uint8_t>('\0'), 8));
     return absl::OkStatus();
   }
-  for (int i = 0; i < data.size(); ++i) {
+  for (size_t i = 0; i < data.size(); ++i) {
     if (data[i] == '\0') {
       return absl::InvalidArgumentError(
           "String contains an internal null terminator");
     }
   }
-  for (int i = 0; i < data.size(); ++i) {
+  for (size_t i = 0; i < data.size(); ++i) {
     // Note that some systems have `char` as signed and others unsigned. Write
     // the same raw byte value regardless.
     const uint8_t byte = static_cast<uint8_t>(data[i]);
@@ -244,7 +258,8 @@ absl::Status WriteBitBuffer::WriteUint8Span(absl::Span<const uint8_t> data) {
 
   // Expand the buffer to fit the data for efficiency when processing large
   // input.
-  RETURN_IF_NOT_OK(CanWriteBytes(true, data.size(), bit_offset_, bit_buffer_));
+  const int64_t data_size_bits = data.size() * 8;
+  MaybeResizeBufferToFitNumBits(data_size_bits, bit_offset_, bit_buffer_);
 
   // The buffer is mis-aligned. Copy it over one byte at a time.
   for (const uint8_t& value : data) {
@@ -265,20 +280,9 @@ absl::Status WriteBitBuffer::FlushAndWriteToFile(
   }
 
   if (bit_offset_ > 0) {
-    LOG_EVERY_POW_2(INFO) << "Flushing " << bit_offset_ / 8 << " bytes";
+    ABSL_LOG_EVERY_POW_2(INFO) << "Flushing " << bit_offset_ / 8 << " bytes";
   }
   Reset();
-  return absl::OkStatus();
-}
-
-absl::Status WriteBitBuffer::MaybeFlushIfCloseToCapacity(
-    std::optional<std::fstream>& output_file) {
-  // Query if the buffer is close to capacity without letting it resize.
-  if (CanWriteBytes(/*allow_resizing=*/false, bit_buffer_.capacity() / 2,
-                    bit_offset_, bit_buffer_) != absl::OkStatus()) {
-    RETURN_IF_NOT_OK(FlushAndWriteToFile(output_file));
-  }
-
   return absl::OkStatus();
 }
 

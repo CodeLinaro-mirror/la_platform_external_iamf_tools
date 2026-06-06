@@ -14,28 +14,28 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
-#include "absl/log/check.h"
+#include "absl/log/absl_check.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/str_cat.h"
+#include "absl/types/span.h"
 #include "iamf/cli/codec/decoder_base.h"
 #include "iamf/cli/codec/flac_decoder_stream_callbacks.h"
+#include "iamf/obu/substream_channel_count.h"
 #include "include/FLAC/stream_decoder.h"
 
 namespace iamf_tools {
 
 absl::StatusOr<std::unique_ptr<DecoderBase>> FlacDecoder::Create(
-    int num_channels, uint32_t num_samples_per_frame) {
+    SubstreamChannelCount channel_count, uint32_t num_samples_per_frame) {
   FLAC__StreamDecoder* decoder = FLAC__stream_decoder_new();
   if (decoder == nullptr) {
     return absl::InternalError("Failed to create FLAC stream decoder.");
   }
 
   auto flac_decoder = absl::WrapUnique(
-      new FlacDecoder(num_channels, num_samples_per_frame, decoder));
+      new FlacDecoder(channel_count, num_samples_per_frame, decoder));
 
   FLAC__stream_decoder_init_stream(
       decoder, flac_callbacks::LibFlacReadCallback, /*seek_callback=*/nullptr,
@@ -49,7 +49,7 @@ absl::StatusOr<std::unique_ptr<DecoderBase>> FlacDecoder::Create(
 
 FlacDecoder::~FlacDecoder() {
   // The factory function prevents `decoder_` from ever being null.
-  CHECK_NE(decoder_, nullptr);
+  ABSL_CHECK_NE(decoder_, nullptr);
   FLAC__stream_decoder_delete(decoder_);
 }
 
@@ -62,7 +62,7 @@ absl::Status FlacDecoder::Finalize() {
 }
 
 absl::Status FlacDecoder::DecodeAudioFrame(
-    const std::vector<uint8_t>& encoded_frame) {
+    absl::Span<const uint8_t> encoded_frame) {
   // Set the encoded frame to be decoded; the libflac decoder will copy the
   // data using LibFlacReadCallback.
   callback_data_->SetEncodedFrame(encoded_frame);

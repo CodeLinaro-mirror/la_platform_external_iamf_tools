@@ -27,27 +27,35 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
-#include "iamf/cli/audio_frame_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/obu_with_data_generator.h"
 #include "iamf/cli/proto/obu_header.pb.h"
 #include "iamf/cli/proto/parameter_data.pb.h"
 #include "iamf/cli/tests/cli_test_utils.h"
+#include "iamf/common/q_format_or_floating_point.h"
 #include "iamf/obu/audio_element.h"
-#include "iamf/obu/audio_frame.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/mix_presentation.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definition_variant.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/extended_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
+#include "iamf/obu/param_definitions/polar_param_definition.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
+#include "iamf/obu/rendering_config.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+using MixPresentationObus = DescriptorObus::MixPresentationObus;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
 
 constexpr DecodedUleb128 kCodecConfigId = 21;
 constexpr DecodedUleb128 kAudioElementId = 100;
+constexpr DecodedUleb128 kSecondAudioElementId = 101;
 constexpr DecodedUleb128 kMixPresentationId = 100;
 constexpr DecodedUleb128 kParameterId = 99999;
 constexpr DecodedUleb128 kParameterRate = 48000;
@@ -107,9 +115,9 @@ TEST(WritePcmFrameToBuffer, RequiresBitDepthIsMultipleOfEight) {
   const bool kBigEndian = false;
   std::vector<uint8_t> output_buffer;
 
-  EXPECT_FALSE(WritePcmFrameToBuffer(frame_to_write, kBitDepth, kBigEndian,
-                                     output_buffer)
-                   .ok());
+  EXPECT_THAT(WritePcmFrameToBuffer(frame_to_write, kBitDepth, kBigEndian,
+                                    output_buffer),
+              Not(IsOk()));
 }
 
 class GetCommonSampleRateAndBitDepthTest : public ::testing::Test {
@@ -171,10 +179,12 @@ TEST_F(GetCommonSampleRateAndBitDepthTest,
   Test();
 }
 
-TEST_F(GetCommonSampleRateAndBitDepthTest, DifferentBitDepthResampleTo16Bits) {
+TEST_F(GetCommonSampleRateAndBitDepthTest,
+       DifferentBitDepthResultsInCommonBitDepth16) {
   bit_depths_ = {24, 32};
   expected_bit_depth_ = 16;
-  expected_requires_resampling_ = true;
+  // The resampling flag is only set when the sample rate needs to change.
+  expected_requires_resampling_ = false;
 
   Test();
 }
@@ -200,35 +210,14 @@ TEST_F(GetCommonSampleRateAndBitDepthTest, LargeCommonSampleRatesAndBitDepths) {
   Test();
 }
 
-const DecodedUleb128 kFourSamplesPerFrame = 4;
-const uint32_t kZeroSamplesToTrimAtEnd = 0;
-const uint32_t kZeroSamplesToTrimAtStart = 0;
-void AddAudioFrameWithIdAndTrim(int32_t num_samples_per_frame,
-                                DecodedUleb128 audio_frame_id,
-                                uint32_t num_samples_to_trim_at_end,
-                                uint32_t num_samples_to_trim_at_start,
-                                std::list<AudioFrameWithData>& audio_frames) {
-  const std::vector<uint8_t> kEmptyAudioFrameData({});
-
-  audio_frames.emplace_back(AudioFrameWithData{
-      .obu = AudioFrameObu(
-          ObuHeader{
-              .num_samples_to_trim_at_end = num_samples_to_trim_at_end,
-              .num_samples_to_trim_at_start = num_samples_to_trim_at_start},
-          audio_frame_id, kEmptyAudioFrameData),
-      .start_timestamp = 0,
-      .end_timestamp = num_samples_per_frame,
-      .audio_element_with_data = nullptr});
-}
-
 TEST(CollectAndValidateParamDefinitions,
      ReturnsOneUniqueParamDefinitionWhenTheyAreIdentical) {
   // Initialize prerequisites.
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements = {};
+  AudioElementsById audio_elements = {};
 
   // Create a mix presentation OBU. It will have a `element_mix_gain` and
   // `output_mix_gain` which common settings.
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kMixPresentationId, {kAudioElementId}, kParameterId, kParameterRate,
       mix_presentation_obus);
@@ -247,20 +236,61 @@ TEST(CollectAndValidateParamDefinitions,
   EXPECT_EQ(result.size(), 1);
 }
 
+RenderingConfigParamDefinition MakePolarRenderingConfigParamDefinition(
+    DecodedUleb128 parameter_id, DecodedUleb128 parameter_rate, int azimuth,
+    int elevation, int distance) {
+  PolarParamDefinition param_definition;
+  param_definition.parameter_id_ = parameter_id;
+  param_definition.parameter_rate_ = parameter_rate;
+  param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParamDefinition;
+  param_definition.default_azimuth_ = azimuth;
+  param_definition.default_elevation_ = elevation;
+  param_definition.default_distance_ = distance;
+  return RenderingConfigParamDefinition::Create(param_definition, {});
+}
+
+TEST(CollectAndValidateParamDefinitions,
+     IsInvalidWhenPositionParamDefinitionsAreNotEquivalent) {
+  // Initialize prerequisites.
+  AudioElementsById audio_elements = {};
+  // Create a mix presentation OBU. It will have a `element_mix_gain` and
+  // `output_mix_gain` which common settings.
+  MixPresentationObus mix_presentation_obus;
+  AddMixPresentationObuWithAudioElementIds(
+      kMixPresentationId, {kAudioElementId, kSecondAudioElementId},
+      kParameterId, kParameterRate, mix_presentation_obus);
+  auto& first_sub_mix = mix_presentation_obus.back().sub_mixes_[0];
+  // Add mismatching position param definitions to the audio element.
+  first_sub_mix.audio_elements[0]
+      .rendering_config.rendering_config_param_definitions.push_back(
+          MakePolarRenderingConfigParamDefinition(kParameterId, kParameterRate,
+                                                  1, 2, 3));
+  first_sub_mix.audio_elements[1]
+      .rendering_config.rendering_config_param_definitions.push_back(
+          MakePolarRenderingConfigParamDefinition(kParameterId, kParameterRate,
+                                                  4, 5, 6));
+
+  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> result;
+  EXPECT_THAT(CollectAndValidateParamDefinitions(audio_elements,
+                                                 mix_presentation_obus, result),
+              Not(IsOk()));
+}
+
 TEST(CollectAndValidateParamDefinitions,
      IsInvalidWhenParamDefinitionsAreNotEquivalent) {
   // Initialize prerequisites.
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements = {};
+  AudioElementsById audio_elements = {};
 
   // Create a mix presentation OBU. It will have a `element_mix_gain` and
   // `output_mix_gain` which common settings.
-  std::list<MixPresentationObu> mix_presentation_obus;
+  MixPresentationObus mix_presentation_obus;
   AddMixPresentationObuWithAudioElementIds(
       kMixPresentationId, {kAudioElementId}, kParameterId, kParameterRate,
       mix_presentation_obus);
   auto& output_mix_gain =
       mix_presentation_obus.back().sub_mixes_[0].output_mix_gain;
-  output_mix_gain.default_mix_gain_ = 1;
+  output_mix_gain.default_mix_gain_ = QFormatOrFloatingPoint::MakeFromQ7_8(1);
   // Assert that the new mix presentation OBU has different param definitions.
   ASSERT_NE(mix_presentation_obus.back()
                 .sub_mixes_[0]
@@ -269,18 +299,18 @@ TEST(CollectAndValidateParamDefinitions,
             output_mix_gain);
 
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> result;
-  EXPECT_FALSE(CollectAndValidateParamDefinitions(audio_elements,
-                                                  mix_presentation_obus, result)
-                   .ok());
+  EXPECT_THAT(CollectAndValidateParamDefinitions(audio_elements,
+                                                 mix_presentation_obus, result),
+              Not(IsOk()));
 }
 
 TEST(CollectAndValidateParamDefinitions,
      DoesNotCollectParamDefinitionsFromExtensionParamDefinitions) {
   // Initialize prerequisites.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kCodecConfigId, input_codec_configs);
-  const std::list<MixPresentationObu> kNoMixPresentationObus = {};
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  const MixPresentationObus kNoMixPresentationObus = {};
+  AudioElementsById audio_elements;
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
       kAudioElementId, kCodecConfigId, kZerothOrderAmbisonicsSubstreamId,
       input_codec_configs, audio_elements);
@@ -301,52 +331,43 @@ TEST(CollectAndValidateParamDefinitions,
 }
 
 TEST(CollectAndValidateParamDefinitions, ReconGainParamDefinition) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> input_codec_configs;
+  CodecConfigsById input_codec_configs;
   AddOpusCodecConfigWithId(kCodecConfigId, input_codec_configs);
-  const std::list<MixPresentationObu> kNoMixPresentationObus = {};
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData>
-      audio_elements_with_data;
-  AudioElementObu obu(ObuHeader(), kAudioElementId,
-                      AudioElementObu::kAudioElementChannelBased, 0,
-                      kCodecConfigId);
-  obu.audio_substream_ids_ = {kFirstSubstreamId, kSecondSubstreamId};
-  obu.num_substreams_ = 2;
-  obu.InitializeParams(1);
+  const MixPresentationObus kNoMixPresentationObus = {};
+  AudioElementsById audio_elements_with_data;
+
+  const ScalableChannelLayoutConfig kTwoLayerStereoConfig = {
+      .channel_audio_layer_configs = {
+          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutMono,
+           .output_gain_is_present_flag = false,
+           .recon_gain_is_present_flag = true,
+           .substream_count = 1,
+           .coupled_substream_count = 0},
+          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
+           .output_gain_is_present_flag = false,
+           .recon_gain_is_present_flag = true,
+           .substream_count = 1,
+           .coupled_substream_count = 0},
+      }};
+
+  auto obu = AudioElementObu::CreateForScalableChannelLayout(
+      ObuHeader(), kAudioElementId, 0, kCodecConfigId,
+      {kFirstSubstreamId, kSecondSubstreamId}, kTwoLayerStereoConfig);
+  ASSERT_THAT(obu, IsOk());
+  obu->InitializeParams(1);
   AddReconGainParamDefinition(kParameterId, kParameterRate, /*duration=*/1,
-                              obu);
-
-  EXPECT_THAT(obu.InitializeScalableChannelLayout(2, 0), IsOk());
-
-  auto& two_layer_stereo_config =
-      std::get<ScalableChannelLayoutConfig>(obu.config_);
-  two_layer_stereo_config.channel_audio_layer_configs.clear();
-  const ChannelAudioLayerConfig mono_layer = {
-      .loudspeaker_layout =
-          ChannelAudioLayerConfig::LoudspeakerLayout::kLayoutMono,
-      .output_gain_is_present_flag = false,
-      .recon_gain_is_present_flag = true,
-      .substream_count = 1,
-      .coupled_substream_count = 0};
-  two_layer_stereo_config.channel_audio_layer_configs.push_back(mono_layer);
-  const ChannelAudioLayerConfig stereo_layer = {
-      .loudspeaker_layout =
-          ChannelAudioLayerConfig::LoudspeakerLayout::kLayoutStereo,
-      .output_gain_is_present_flag = false,
-      .recon_gain_is_present_flag = true,
-      .substream_count = 1,
-      .coupled_substream_count = 0};
-  two_layer_stereo_config.channel_audio_layer_configs.push_back(stereo_layer);
+                              *obu);
   SubstreamIdLabelsMap substream_id_labels_map;
   LabelGainMap label_gain_map;
   std::vector<ChannelNumbers> channel_numbers;
   ASSERT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
-                  obu.audio_substream_ids_, two_layer_stereo_config,
+                  obu->audio_substream_ids_, kTwoLayerStereoConfig,
                   substream_id_labels_map, label_gain_map, channel_numbers),
               IsOk());
 
   auto iter = input_codec_configs.find(kCodecConfigId);
   audio_elements_with_data.insert(
-      {kAudioElementId, AudioElementWithData{std::move(obu), &iter->second,
+      {kAudioElementId, AudioElementWithData{*std::move(obu), &iter->second,
                                              substream_id_labels_map,
                                              label_gain_map, channel_numbers}});
 
@@ -364,7 +385,8 @@ TEST(CollectAndValidateParamDefinitions, ReconGainParamDefinition) {
   // Fields in `ReconGainParamDefinition`.
   EXPECT_EQ(recon_gain_param_definition->parameter_id_, kParameterId);
   EXPECT_EQ(recon_gain_param_definition->parameter_rate_, kParameterRate);
-  EXPECT_EQ(recon_gain_param_definition->param_definition_mode_, 0);
+  EXPECT_EQ(recon_gain_param_definition->param_definition_mode_,
+            ParamDefinition::kModeScheduleInParamDefinition);
   EXPECT_EQ(recon_gain_param_definition->duration_, 1);
   EXPECT_EQ(recon_gain_param_definition->constant_subblock_duration_, 1);
   EXPECT_EQ(recon_gain_param_definition->audio_element_id_, kAudioElementId);
@@ -377,76 +399,36 @@ TEST(CollectAndValidateParamDefinitions, ReconGainParamDefinition) {
   EXPECT_EQ(
       recon_gain_param_definition->aux_data_[1].recon_gain_is_present_flag,
       true);
-  constexpr ChannelNumbers kExpectedChannelNumbersMonoLayer = {.surround = 1};
-  constexpr ChannelNumbers kExpectedChannelNumbersStereoLayer = {.surround = 2};
+  constexpr ChannelNumbers kExpectedChannelNumbersMonoLayer = {
+      .surround = 1, .lfe = 0, .height = 0, .bottom = 0};
+  constexpr ChannelNumbers kExpectedChannelNumbersStereoLayer = {
+      .surround = 2, .lfe = 0, .height = 0, .bottom = 0};
   EXPECT_EQ(recon_gain_param_definition->aux_data_[0].channel_numbers_for_layer,
             kExpectedChannelNumbersMonoLayer);
   EXPECT_EQ(recon_gain_param_definition->aux_data_[1].channel_numbers_for_layer,
             kExpectedChannelNumbersStereoLayer);
 }
 
-TEST(IsStereoLayout, ReturnsTrueForStereoLayout) {
-  Layout playback_layout = {
-      .layout_type = Layout::kLayoutTypeLoudspeakersSsConvention,
-      .specific_layout = LoudspeakersSsConventionLayout{
-          .sound_system = LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
-          .reserved = 0}};
-  EXPECT_TRUE(IsStereoLayout(playback_layout));
-}
+TEST(CollectAndValidateParamDefinitions,
+     InvalidWhenReconGainParamDefinitionIsPresentButChannelConfigIsMissing) {
+  CodecConfigsById input_codec_configs;
+  AddOpusCodecConfigWithId(kCodecConfigId, input_codec_configs);
+  const MixPresentationObus kNoMixPresentationObus = {};
+  AudioElementsById audio_elements;
+  AddAmbisonicsMonoAudioElementWithSubstreamIds(
+      kAudioElementId, kCodecConfigId, {kFirstSubstreamId}, input_codec_configs,
+      audio_elements);
+  auto& obu = audio_elements.at(kAudioElementId).obu;
+  // Normally the spec does not allow ambisonics to have recon gain param
+  // definitions.
+  obu.InitializeParams(1);
+  AddReconGainParamDefinition(kParameterId, kParameterRate, /*duration=*/1,
+                              obu);
 
-TEST(IsStereoLayout, ReturnsFalseForNonStereoLayout) {
-  Layout playback_layout = {.layout_type = Layout::kLayoutTypeBinaural};
-  EXPECT_FALSE(IsStereoLayout(playback_layout));
-}
-
-TEST(IsStereoLayout, ReturnsFalseForInvalidLayout) {
-  Layout playback_layout = {
-      .layout_type = Layout::kLayoutTypeLoudspeakersSsConvention,
-      .specific_layout = LoudspeakersReservedOrBinauralLayout{}};
-  EXPECT_FALSE(IsStereoLayout(playback_layout));
-}
-
-TEST(GetIndicesForLayout, SuccessWithStereoLayout) {
-  // Initialize prerequisites.
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements = {};
-  // Create a mix presentation OBU; by default, it's created with a stereo
-  // layout in the first submix.
-  std::list<MixPresentationObu> mix_presentation_obus;
-  AddMixPresentationObuWithAudioElementIds(
-      kMixPresentationId, {kAudioElementId}, kParameterId, kParameterRate,
-      mix_presentation_obus);
-  Layout playback_layout = {
-      .layout_type = Layout::kLayoutTypeLoudspeakersSsConvention,
-      .specific_layout = LoudspeakersSsConventionLayout{
-          .sound_system = LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0,
-          .reserved = 0}};
-  // Set to non-default values to ensure they are returned correctly.
-  int submix_index = 2;
-  int layout_index = 2;
-  auto layout_info =
-      GetIndicesForLayout(mix_presentation_obus.back().sub_mixes_,
-                          playback_layout, submix_index, layout_index);
-  EXPECT_THAT(layout_info, IsOk());
-  EXPECT_EQ(submix_index, 0);
-  EXPECT_EQ(layout_index, 0);
-}
-
-TEST(GetIndicesForLayout, FailsWithMismatchedLayout) {
-  // Initialize prerequisites.
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements = {};
-  // Create a mix presentation OBU; by default, it's created with a stereo
-  // layout in the first submix.
-  std::list<MixPresentationObu> mix_presentation_obus;
-  AddMixPresentationObuWithAudioElementIds(
-      kMixPresentationId, {kAudioElementId}, kParameterId, kParameterRate,
-      mix_presentation_obus);
-  Layout playback_layout = {.layout_type = Layout::kLayoutTypeBinaural};
-  int submix_index;
-  int layout_index;
-  auto layout_info =
-      GetIndicesForLayout(mix_presentation_obus.back().sub_mixes_,
-                          playback_layout, submix_index, layout_index);
-  EXPECT_THAT(layout_info, testing::Not(IsOk()));
+  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> result;
+  EXPECT_THAT(CollectAndValidateParamDefinitions(
+                  audio_elements, kNoMixPresentationObus, result),
+              Not(IsOk()));
 }
 
 }  // namespace

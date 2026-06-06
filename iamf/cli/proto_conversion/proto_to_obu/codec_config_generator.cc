@@ -17,10 +17,10 @@
 #include <vector>
 
 #include "absl/base/no_destructor.h"
-#include "absl/container/flat_hash_map.h"
-#include "absl/log/log.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/proto/codec_config.pb.h"
 #include "iamf/cli/proto_conversion/lookup_tables.h"
 #include "iamf/cli/proto_conversion/proto_to_obu/audio_frame_generator.h"
@@ -198,15 +198,17 @@ absl::Status GenerateFlacDecoderConfig(
     FlacMetadataBlock obu_metadata_block;
 
     // Generate the header.
-    obu_metadata_block.header.last_metadata_block_flag =
-        metadata_block.header().last_metadata_block_flag();
+    if (metadata_block.header().has_last_metadata_block_flag()) {
+      ABSL_LOG(WARNING)
+          << "`last_metadata_block_flag` is deprecated will be ignored.";
+    }
+    if (metadata_block.header().has_metadata_data_block_length()) {
+      ABSL_LOG(WARNING)
+          << "`metadata_data_block_length` is deprecated will be ignored.";
+    }
 
     RETURN_IF_NOT_OK(CopyFlacBlockType(metadata_block.header().block_type(),
                                        obu_metadata_block.header.block_type));
-
-    obu_metadata_block.header.metadata_data_block_length =
-        metadata_block.header().metadata_data_block_length();
-
     // Generate the block specific fields.
     if (obu_metadata_block.header.block_type ==
         FlacMetaBlockHeader::kFlacStreamInfo) {
@@ -225,14 +227,11 @@ absl::Status GenerateFlacDecoderConfig(
         return absl::InvalidArgumentError("Missing generic block.");
       }
 
-      obu_metadata_block.payload = std::vector<uint8_t>(
-          obu_metadata_block.header.metadata_data_block_length);
-
-      std::transform(
-          metadata_block.generic_block().begin(),
-          metadata_block.generic_block().end(),
-          std::get<std::vector<uint8_t>>(obu_metadata_block.payload).begin(),
-          [](const char x) { return static_cast<uint8_t>(x); });
+      std::vector<uint8_t> payload(metadata_block.generic_block().size());
+      std::transform(metadata_block.generic_block().begin(),
+                     metadata_block.generic_block().end(), payload.begin(),
+                     [](const char x) { return static_cast<uint8_t>(x); });
+      obu_metadata_block.payload = payload;
     }
 
     obu_decoder_config.metadata_blocks_.push_back(obu_metadata_block);
@@ -280,14 +279,26 @@ absl::Status GenerateAacDecoderConfig(
       "AacDecoderConfig.audio_object_type",
       aac_metadata.decoder_specific_info().audio_object_type(),
       audio_specific_config.audio_object_type_));
-  RETURN_IF_NOT_OK(CopySampleFrequencyIndex(
-      aac_metadata.decoder_specific_info().sample_frequency_index(),
-      audio_specific_config.sample_frequency_index_));
-  if (audio_specific_config.sample_frequency_index_ ==
-      AudioSpecificConfig::SampleFrequencyIndex::kEscapeValue) {
-    // The `sampling_frequency` is directly included in the stream.
-    audio_specific_config.sampling_frequency_ =
-        aac_metadata.decoder_specific_info().sampling_frequency();
+
+  if (aac_metadata.decoder_specific_info().sample_frequency_index() ==
+      iamf_tools_cli_proto::AAC_SAMPLE_FREQUENCY_INDEX_ESCAPE_VALUE) {
+    ABSL_LOG(WARNING) << "`sampling_frequency` is deprecated and will be "
+                         "automatically upgraded to "
+                         "`sample_frequency_index`.";
+    // The escape value is forbidden to be used in IAMF, but we can upgrade it
+    // to the explicit sampling frequency index.
+    static const auto kSampleFrequencyIndexToSampleFrequency =
+        BuildStaticMapFromInvertedPairs(
+            AacDecoderConfig::kSampleFrequencyIndexAndSampleFrequency);
+    RETURN_IF_NOT_OK(
+        CopyFromMap(*kSampleFrequencyIndexToSampleFrequency,
+                    aac_metadata.decoder_specific_info().sampling_frequency(),
+                    "Sample frequency index for `sampling_frequency`",
+                    audio_specific_config.sample_frequency_index_));
+  } else {
+    RETURN_IF_NOT_OK(CopySampleFrequencyIndex(
+        aac_metadata.decoder_specific_info().sample_frequency_index(),
+        audio_specific_config.sample_frequency_index_));
   }
 
   RETURN_IF_NOT_OK(StaticCastIfInRange<uint32_t, uint8_t>(
@@ -305,8 +316,8 @@ absl::Status GenerateAacDecoderConfig(
   return absl::OkStatus();
 }
 
-void LogCodecConfigObus(
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+void LogCodecConfigsById(
+    const DescriptorObus::CodecConfigsById& codec_config_obus) {
   for (const auto& [codec_config_id, codec_config_obu] : codec_config_obus) {
     codec_config_obu.PrintObu();
   }
@@ -328,7 +339,7 @@ absl::Status OverrideCodecDelay(
 }  // namespace
 
 absl::Status CodecConfigGenerator::Generate(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+    DescriptorObus::CodecConfigsById& codec_config_obus) {
   // Codec Config-related parameters.
   for (auto const& codec_config_metadata : codec_config_metadata_) {
     // Common section for all codecs.
@@ -375,20 +386,22 @@ absl::Status CodecConfigGenerator::Generate(
           absl::StrCat("Unsupported codec with codec_id= ", obu_codec_id));
     }
 
-    CodecConfigObu obu(
+    auto obu = CodecConfigObu::Create(
         GetHeaderFromMetadata(codec_config_metadata.obu_header()),
-        codec_config_metadata.codec_config_id(), obu_codec_config);
-    RETURN_IF_NOT_OK(obu.Initialize(
-        input_codec_config.automatically_override_audio_roll_distance()));
+        codec_config_metadata.codec_config_id(), obu_codec_config,
+        input_codec_config.automatically_override_audio_roll_distance());
+    if (!obu.ok()) {
+      return obu.status();
+    }
     if (input_codec_config.automatically_override_codec_delay()) {
-      RETURN_IF_NOT_OK(OverrideCodecDelay(input_codec_config, obu));
+      RETURN_IF_NOT_OK(OverrideCodecDelay(input_codec_config, *obu));
     }
 
     codec_config_obus.emplace(codec_config_metadata.codec_config_id(),
-                              std::move(obu));
+                              *std::move(obu));
   }
 
-  LogCodecConfigObus(codec_config_obus);
+  LogCodecConfigsById(codec_config_obus);
   return absl::OkStatus();
 }
 

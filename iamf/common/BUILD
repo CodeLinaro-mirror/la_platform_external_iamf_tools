@@ -1,3 +1,5 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 package(default_visibility = ["//iamf:__subpackages__"])
 
 # keep-sorted start block=yes prefix_order=cc_library newline_separated=yes
@@ -7,10 +9,21 @@ cc_library(
     hdrs = ["leb_generator.h"],
     deps = [
         "//iamf/obu:types",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/memory",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/strings",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/memory",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_library(
+    name = "q_format_or_floating_point",
+    srcs = ["q_format_or_floating_point.cc"],
+    hdrs = ["q_format_or_floating_point.h"],
+    deps = [
+        "//iamf/common/utils:macros",
+        "//iamf/common/utils:numeric_utils",
+        "@abseil-cpp//absl/status:statusor",
     ],
 )
 
@@ -19,16 +32,15 @@ cc_library(
     srcs = ["read_bit_buffer.cc"],
     hdrs = ["read_bit_buffer.h"],
     deps = [
-        "//iamf/common/utils:bit_buffer_util",
         "//iamf/common/utils:macros",
         "//iamf/obu:types",
-        "@com_google_absl//absl/functional:any_invocable",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/log:check",
-        "@com_google_absl//absl/memory",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/strings",
-        "@com_google_absl//absl/types:span",
+        "@abseil-cpp//absl/functional:any_invocable",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/memory",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -38,13 +50,12 @@ cc_library(
     hdrs = ["write_bit_buffer.h"],
     deps = [
         ":leb_generator",
-        "//iamf/common/utils:bit_buffer_util",
         "//iamf/common/utils:macros",
         "//iamf/obu:types",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/strings",
-        "@com_google_absl//absl/types:span",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 

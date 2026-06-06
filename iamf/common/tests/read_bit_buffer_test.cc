@@ -29,13 +29,14 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/tests/cli_test_utils.h"
-#include "iamf/common/utils/bit_buffer_util.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
 namespace {
 using absl::StatusCode::kInvalidArgument;
 using absl::StatusCode::kResourceExhausted;
+
+using ::testing::Not;
 
 using ::absl_testing::IsOk;
 using ::absl_testing::StatusIs;
@@ -59,7 +60,7 @@ TEST(StreamBasedReadBitBufferTest, PushBytesFailsWithTooManyBytes) {
   auto rb = StreamBasedReadBitBuffer::Create(1024);
   const std::vector<uint8_t> source_data(
       (kEntireObuSizeMaxTwoMegabytes * 2) + 1, 0);
-  EXPECT_FALSE(rb->PushBytes(absl::MakeConstSpan(source_data)).ok());
+  EXPECT_THAT(rb->PushBytes(absl::MakeConstSpan(source_data)), Not(IsOk()));
 }
 
 TEST(StreamBasedReadBitBufferTest, PushBytesSucceedsWithTwoMaxSizedObus) {
@@ -68,7 +69,7 @@ TEST(StreamBasedReadBitBufferTest, PushBytesSucceedsWithTwoMaxSizedObus) {
   EXPECT_THAT(rb->PushBytes(absl::MakeConstSpan(source_data)), IsOk());
   EXPECT_THAT(rb->PushBytes(absl::MakeConstSpan(source_data)), IsOk());
   const std::vector<uint8_t> one_byte(1, 0);
-  EXPECT_FALSE(rb->PushBytes(absl::MakeConstSpan(one_byte)).ok());
+  EXPECT_THAT(rb->PushBytes(absl::MakeConstSpan(one_byte)), Not(IsOk()));
 }
 
 template <typename BufferReaderType>
@@ -85,7 +86,7 @@ template <>
 std::unique_ptr<FileBasedReadBitBuffer> CreateConcreteReadBitBuffer(
     int64_t capacity, absl::Span<const uint8_t> source_data) {
   // First write the content of `source_data` into a temporary file.
-  const auto output_filename = GetAndCleanupOutputFileName(".iamf");
+  const auto output_filename = GetAndCleanupOutputFileName(".bin");
   std::ofstream ofs(output_filename, std::ios::binary | std::ios::out);
   ofs.write(reinterpret_cast<const char*>(source_data.data()),
             source_data.size());
@@ -163,12 +164,20 @@ TYPED_TEST(ReadBitBufferTest, SeekFailsWithNegativePosition) {
   EXPECT_THAT(this->rb_->Seek(-1), StatusIs(kInvalidArgument));
 }
 
+TYPED_TEST(ReadBitBufferTest, SeekSucceedsWithPositionEqualToSourceSize) {
+  this->source_data_ = {0xab, 0xcd, 0xef};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  EXPECT_THAT(this->rb_->Seek(24), IsOk());
+}
+
 TYPED_TEST(ReadBitBufferTest, SeekFailsWithPositionTooLarge) {
   this->source_data_ = {0xab, 0xcd, 0xef};
   this->rb_capacity_ = 1024;
   this->CreateReadBitBuffer();
 
-  EXPECT_THAT(this->rb_->Seek(24), StatusIs(kResourceExhausted));
+  EXPECT_THAT(this->rb_->Seek(25), StatusIs(kResourceExhausted));
 }
 
 // ---- ReadUnsignedLiteral Tests -----
@@ -281,6 +290,19 @@ TYPED_TEST(ReadBitBufferTest, ReadUnsignedLiteralAfterSeek) {
   // Read in another 7 bits, which are all "0"s.
   EXPECT_THAT(this->rb_->ReadUnsignedLiteral(7, output_literal), IsOk());
   EXPECT_EQ(output_literal, 0b0000000);
+}
+
+TYPED_TEST(ReadBitBufferTest,
+           ReloadsBufferWhenNonByteMultipleReadCrossesCapacityBound) {
+  this->source_data_ = {0x00, 0x01, 0x80};
+  this->rb_capacity_ = 2;
+  this->CreateReadBitBuffer();
+
+  uint64_t literal = 0;
+  // Reading 17 bits forces a buffer reload.
+  EXPECT_THAT(this->rb_->ReadUnsignedLiteral(17, literal), IsOk());
+
+  EXPECT_EQ(literal, 3);
 }
 
 // ---- ReadULeb128 Tests -----
@@ -486,9 +508,9 @@ TYPED_TEST(
   this->CreateReadBitBuffer();
 
   uint32_t unused_output = 0;
-  EXPECT_FALSE(
-      this->rb_->ReadIso14496_1Expanded(kMaxClassSizeTooLow, unused_output)
-          .ok());
+  EXPECT_THAT(
+      this->rb_->ReadIso14496_1Expanded(kMaxClassSizeTooLow, unused_output),
+      Not(IsOk()));
 }
 
 TYPED_TEST(ReadBitBufferTest,
@@ -498,8 +520,8 @@ TYPED_TEST(ReadBitBufferTest,
   this->CreateReadBitBuffer();
 
   uint32_t unused_output = 0;
-  EXPECT_FALSE(
-      this->rb_->ReadIso14496_1Expanded(kMaxUint32, unused_output).ok());
+  EXPECT_THAT(this->rb_->ReadIso14496_1Expanded(kMaxUint32, unused_output),
+              Not(IsOk()));
 }
 
 TYPED_TEST(ReadBitBufferTest,
@@ -509,8 +531,8 @@ TYPED_TEST(ReadBitBufferTest,
   this->CreateReadBitBuffer();
 
   uint32_t unused_output = 0;
-  EXPECT_FALSE(
-      this->rb_->ReadIso14496_1Expanded(kMaxUint32, unused_output).ok());
+  EXPECT_THAT(this->rb_->ReadIso14496_1Expanded(kMaxUint32, unused_output),
+              Not(IsOk()));
 }
 
 // --- `ReadUint8Span` tests ---
@@ -674,6 +696,120 @@ TYPED_TEST(ReadBitBufferTest, Signed16MaxNegative) {
   EXPECT_EQ(this->rb_->Tell(), 16);
 }
 
+// --- ReadSigned8 tests ---
+
+TYPED_TEST(ReadBitBufferTest, Signed8Zero) {
+  this->source_data_ = {0x00};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int8_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned8(output), IsOk());
+  EXPECT_EQ(output, 0);
+  EXPECT_EQ(this->rb_->Tell(), 8);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed8MaxPositive) {
+  this->source_data_ = {0x7f};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int8_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned8(output), IsOk());
+  EXPECT_EQ(output, 127);
+  EXPECT_EQ(this->rb_->Tell(), 8);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed8MinPositive) {
+  this->source_data_ = {0x01};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int8_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned8(output), IsOk());
+  EXPECT_EQ(output, 1);
+  EXPECT_EQ(this->rb_->Tell(), 8);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed8MinNegative) {
+  this->source_data_ = {0x80};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int8_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned8(output), IsOk());
+  EXPECT_EQ(output, -128);
+  EXPECT_EQ(this->rb_->Tell(), 8);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed8MaxNegative) {
+  this->source_data_ = {0xff};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int8_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned8(output), IsOk());
+  EXPECT_EQ(output, -1);
+  EXPECT_EQ(this->rb_->Tell(), 8);
+}
+
+// --- ReadSigned9 tests ---
+
+TYPED_TEST(ReadBitBufferTest, Signed9Zero) {
+  this->source_data_ = {0b0000'0000, 0b0000'0000};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int16_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned9(output), IsOk());
+  EXPECT_EQ(output, 0);
+  EXPECT_EQ(this->rb_->Tell(), 9);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed9MaxPositive) {
+  this->source_data_ = {0b0111'1111, 0b1000'0000};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int16_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned9(output), IsOk());
+  EXPECT_EQ(output, 255);
+  EXPECT_EQ(this->rb_->Tell(), 9);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed9MinPositive) {
+  this->source_data_ = {0b0000'0000, 0b1000'0000};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int16_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned9(output), IsOk());
+  EXPECT_EQ(output, 1);
+  EXPECT_EQ(this->rb_->Tell(), 9);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed9MinNegative) {
+  this->source_data_ = {0b1000'0000, 0b0000'0000};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int16_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned9(output), IsOk());
+  EXPECT_EQ(output, -256);
+  EXPECT_EQ(this->rb_->Tell(), 9);
+}
+
+TYPED_TEST(ReadBitBufferTest, Signed9MaxNegative) {
+  this->source_data_ = {0b1111'1111, 0b1000'0000};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  int16_t output = 0;
+  EXPECT_THAT(this->rb_->ReadSigned9(output), IsOk());
+  EXPECT_EQ(output, -1);
+  EXPECT_EQ(this->rb_->Tell(), 9);
+}
+
 TYPED_TEST(ReadBitBufferTest, IsDataAvailable) {
   this->source_data_ = {0xff, 0xff};
   this->rb_capacity_ = 1024;
@@ -684,15 +820,14 @@ TYPED_TEST(ReadBitBufferTest, IsDataAvailable) {
   EXPECT_FALSE(this->rb_->IsDataAvailable());
 }
 
-TYPED_TEST(ReadBitBufferTest, CanReadBytes) {
+TYPED_TEST(ReadBitBufferTest, NumBytesAvailable) {
   this->source_data_ = {0xff, 0xff};
   this->rb_capacity_ = 1024;
   this->CreateReadBitBuffer();
-  EXPECT_TRUE(this->rb_->CanReadBytes(2));
-  EXPECT_FALSE(this->rb_->CanReadBytes(3));
+  EXPECT_EQ(this->rb_->NumBytesAvailable(), 2);
   uint64_t output = 0;
   EXPECT_THAT(this->rb_->ReadUnsignedLiteral(16, output), IsOk());
-  EXPECT_FALSE(this->rb_->CanReadBytes(1));
+  EXPECT_EQ(this->rb_->NumBytesAvailable(), 0);
 }
 
 TYPED_TEST(ReadBitBufferTest, ReadUnsignedLiteralMax32) {
@@ -710,7 +845,7 @@ TYPED_TEST(ReadBitBufferTest, ReadUnsignedLiteral32Overflow) {
   this->rb_capacity_ = 1024;
   this->CreateReadBitBuffer();
   uint32_t output = 0;
-  EXPECT_FALSE(this->rb_->ReadUnsignedLiteral(40, output).ok());
+  EXPECT_THAT(this->rb_->ReadUnsignedLiteral(40, output), Not(IsOk()));
 }
 
 TYPED_TEST(ReadBitBufferTest, ReadUnsignedLiteralMax16) {
@@ -728,7 +863,7 @@ TYPED_TEST(ReadBitBufferTest, ReadUnsignedLiteral16Overflow) {
   this->rb_capacity_ = 1024;
   this->CreateReadBitBuffer();
   uint16_t output = 0;
-  EXPECT_FALSE(this->rb_->ReadUnsignedLiteral(24, output).ok());
+  EXPECT_THAT(this->rb_->ReadUnsignedLiteral(24, output), Not(IsOk()));
 }
 
 TYPED_TEST(ReadBitBufferTest, ReadUnsignedLiteralMax8) {
@@ -746,7 +881,7 @@ TYPED_TEST(ReadBitBufferTest, ReadUnsignedLiteral8Overflow) {
   this->rb_capacity_ = 1024;
   this->CreateReadBitBuffer();
   uint8_t output = 0;
-  EXPECT_FALSE(this->rb_->ReadUnsignedLiteral(9, output).ok());
+  EXPECT_THAT(this->rb_->ReadUnsignedLiteral(9, output), Not(IsOk()));
 }
 
 TYPED_TEST(ReadBitBufferTest, StringOnlyNullCharacter) {
@@ -802,7 +937,7 @@ TYPED_TEST(ReadBitBufferTest, InvalidStringMissingNullTerminator) {
   this->rb_capacity_ = 1024;
   this->CreateReadBitBuffer();
   std::string output;
-  EXPECT_FALSE(this->rb_->ReadString(output).ok());
+  EXPECT_THAT(this->rb_->ReadString(output), Not(IsOk()));
 }
 
 TYPED_TEST(ReadBitBufferTest, InvalidStringMissingNullTerminatorMaxLength) {
@@ -810,7 +945,53 @@ TYPED_TEST(ReadBitBufferTest, InvalidStringMissingNullTerminatorMaxLength) {
   this->rb_capacity_ = 1024;
   this->CreateReadBitBuffer();
   std::string output;
-  EXPECT_FALSE(this->rb_->ReadString(output).ok());
+  EXPECT_THAT(this->rb_->ReadString(output), Not(IsOk()));
+}
+
+// ---- IgnoreBytes Tests ----
+TYPED_TEST(ReadBitBufferTest, IgnoreBytesSucceeds) {
+  this->source_data_ = {0xab, 0xcd, 0xef};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  // Skip 1 byte.
+  EXPECT_THAT(this->rb_->IgnoreBytes(1), IsOk());
+  EXPECT_EQ(this->rb_->Tell(), 8);
+}
+
+TYPED_TEST(ReadBitBufferTest, IgnoreBytesFailsWhenNegativeNumBytes) {
+  this->source_data_ = {0xab, 0xcd, 0xef};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  EXPECT_THAT(this->rb_->IgnoreBytes(-8), Not(IsOk()));
+}
+
+TYPED_TEST(ReadBitBufferTest, IgnoreBytesFailsWhenSkippingPastEnd) {
+  this->source_data_ = {0xab, 0xcd, 0xef};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  const size_t kNumBytesToSkip = 4;
+  EXPECT_THAT(this->rb_->IgnoreBytes(kNumBytesToSkip), Not(IsOk()));
+}
+
+TYPED_TEST(ReadBitBufferTest, SkipZeroBytesSucceeds) {
+  this->source_data_ = {0xab, 0xcd, 0xef};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  EXPECT_THAT(this->rb_->IgnoreBytes(0), IsOk());
+  EXPECT_EQ(this->rb_->NumBytesAvailable(), 3);
+}
+
+TYPED_TEST(ReadBitBufferTest, IgnoreBytesExactlyToEndSucceeds) {
+  this->source_data_ = {0xab, 0xcd, 0xef};
+  this->rb_capacity_ = 1024;
+  this->CreateReadBitBuffer();
+
+  EXPECT_THAT(this->rb_->IgnoreBytes(3), IsOk());
+  EXPECT_EQ(this->rb_->Tell(), 24);
 }
 
 // --- Specific StreamBasedReadBitBuffer tests ---
@@ -822,7 +1003,7 @@ TEST(StreamBasedReadBitBufferTest, FlushFailsWhenTryingToFlushTooManyBytes) {
   EXPECT_THAT(rb->PushBytes(absl::MakeConstSpan(kThreeBytes)), IsOk());
   std::vector<uint8_t> output_buffer(kThreeBytes.size());
   EXPECT_THAT(rb->ReadUint8Span(absl::MakeSpan(output_buffer)), IsOk());
-  EXPECT_FALSE(rb->Flush(kThreeBytes.size() + 1).ok());
+  EXPECT_THAT(rb->Flush(kThreeBytes.size() + 1), Not(IsOk()));
 }
 
 TEST(StreamBasedReadBitBufferTest, FlushSuccessfullyEmptiesSource) {
@@ -868,29 +1049,23 @@ TEST(StreamBasedReadBitBufferTest, TellFlushAndSeek) {
   EXPECT_EQ(rb->Tell(), 0);
   EXPECT_THAT(rb->Flush(kThreeBytes.size()), IsOk());
   // Seeking is disabled after Flush().
-  EXPECT_FALSE(rb->Seek(0).ok());
+  EXPECT_THAT(rb->Seek(0), Not(IsOk()));
 }
 
-TEST(StreamBasedReadBitBufferTest, PushBytesCanReadBytesSucceeds) {
+TEST(StreamBasedReadBitBufferTest, PushBytesNumBytesAvailableSucceeds) {
   auto rb = StreamBasedReadBitBuffer::Create(1024);
   EXPECT_NE(rb, nullptr);
-  EXPECT_FALSE(rb->CanReadBytes(1));
+  EXPECT_EQ(rb->NumBytesAvailable(), 0);
   EXPECT_THAT(rb->PushBytes(absl::MakeConstSpan(kThreeBytes)), IsOk());
-  EXPECT_TRUE(rb->CanReadBytes(3));
+  EXPECT_EQ(rb->NumBytesAvailable(), 3);
   std::vector<uint8_t> output_buffer(kThreeBytes.size());
   EXPECT_THAT(rb->ReadUint8Span(absl::MakeSpan(output_buffer)), IsOk());
-  EXPECT_FALSE(rb->CanReadBytes(1));
+  EXPECT_EQ(rb->NumBytesAvailable(), 0);
   EXPECT_THAT(rb->Flush(kThreeBytes.size()), IsOk());
-  EXPECT_FALSE(rb->CanReadBytes(1));
+  EXPECT_EQ(rb->NumBytesAvailable(), 0);
   EXPECT_THAT(rb->PushBytes(kThreeBytes), IsOk());
-  EXPECT_TRUE(rb->CanReadBytes(3));
+  EXPECT_EQ(rb->NumBytesAvailable(), 3);
 }
 
-TEST(StreamBasedReadBitBufferTest, PushBytesFailsOnNegativeNumBytes) {
-  auto rb = StreamBasedReadBitBuffer::Create(1024);
-  EXPECT_NE(rb, nullptr);
-
-  EXPECT_DEATH(rb->CanReadBytes(-1), "");
-}
 }  // namespace
 }  // namespace iamf_tools

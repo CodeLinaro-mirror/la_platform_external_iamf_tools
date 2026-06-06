@@ -20,6 +20,13 @@ namespace iamf_tools {
  */
 inline constexpr int kMaxLeb128Size = 8;
 
+/*!\brief The maximum length of an IAMF string in bytes.
+ *
+ * The spec limits the length of a string to 128 bytes including the
+ * null terminator ('\0').
+ */
+inline constexpr int kIamfMaxStringSize = 128;
+
 /*!\brief IAMF spec requires an entire OBU to be <= 2 MB.
  */
 constexpr uint32_t kEntireObuSizeMaxTwoMegabytes = (1 << 21);
@@ -43,6 +50,14 @@ typedef double InternalSampleType;
  * then a timestamp of 1000 represents `1000/48000Hz ~= .02083s`.
  */
 typedef int64_t InternalTimestamp;
+
+/*!\brief Internal trimming configuration for the decoder. */
+struct TrimmingSettings {
+  // If true, the decoder trims start samples as specified in the frames.
+  bool trim_beginning = true;
+  // If true, the decoder trims trailing samples as specified in the frames.
+  bool trim_end = true;
+};
 
 }  // namespace iamf_tools
 

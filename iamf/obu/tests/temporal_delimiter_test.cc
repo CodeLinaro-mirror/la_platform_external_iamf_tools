@@ -15,7 +15,6 @@
 #include <memory>
 #include <vector>
 
-#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
@@ -31,6 +30,9 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
+
+using ::absl::MakeConstSpan;
 
 TEST(TemporalDelimiterConstructor, SetsObuType) {
   TemporalDelimiterObu obu({});
@@ -66,8 +68,6 @@ class TemporalDelimiterTest : public TemporalDelimiterTestBase,
 TEST_F(TemporalDelimiterTest, Default) { InitAndTestWrite(); }
 
 TEST_F(TemporalDelimiterTest, ExtensionHeader) {
-  header_.obu_extension_flag = true;
-  header_.extension_header_size = 5;
   header_.extension_header_bytes = {'e', 'x', 't', 'r', 'a'};
 
   expected_header_ = {kObuIaTemporalDelimiter << 3 | kObuExtensionFlagBitMask,
@@ -84,8 +84,6 @@ TEST_F(TemporalDelimiterTest, NonMinimalLebGeneratorAffectsObuHeader) {
   leb_generator_ =
       LebGenerator::Create(LebGenerator::GenerationMode::kFixedSize, 2);
 
-  header_.obu_extension_flag = true;
-  header_.extension_header_size = 5;
   header_.extension_header_bytes = {'e', 'x', 't', 'r', 'a'};
 
   expected_header_ = {kObuIaTemporalDelimiter << 3 | kObuExtensionFlagBitMask,
@@ -104,22 +102,25 @@ TEST_F(TemporalDelimiterTest,
 
   InitExpectOk();
   WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  EXPECT_THAT(obu_->ValidateAndWriteObu(unused_wb), Not(IsOk()));
 }
 
 TEST_F(TemporalDelimiterTest,
-       ValidateAndWriteObuFailsWithIllegalTrimmingStatus) {
-  header_.obu_trimming_status_flag = true;
+       ValidateAndWriteObuSucceedsWithIsNotKeyFrameFlag) {
+  // In other contexts this flag represents trimming status.
+  constexpr auto kIsNotKeyFrameBitMask = kObuTrimmingStatusFlagBitMask;
+  header_.type_specific_flag = true;
+  expected_header_ = {kObuIaTemporalDelimiter << 3 | kIsNotKeyFrameBitMask,
+                      // `obu_size`.
+                      0};
 
-  InitExpectOk();
-  WriteBitBuffer unused_wb(0);
-  EXPECT_FALSE(obu_->ValidateAndWriteObu(unused_wb).ok());
+  InitAndTestWrite();
 }
 
 TEST(CreateFromBuffer, SucceedsWithEmptyBuffer) {
-  std::vector<uint8_t> source_data = {};
-  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      absl::MakeConstSpan(source_data));
+  const std::vector<uint8_t> source_data = {};
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(source_data));
 
   EXPECT_THAT(TemporalDelimiterObu::CreateFromBuffer(
                   ObuHeader(), source_data.size(), *buffer),
@@ -127,9 +128,9 @@ TEST(CreateFromBuffer, SucceedsWithEmptyBuffer) {
 }
 
 TEST(CreateFromBuffer, SetsObuType) {
-  std::vector<uint8_t> source_data = {};
-  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      absl::MakeConstSpan(source_data));
+  const std::vector<uint8_t> source_data = {};
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(source_data));
 
   absl::StatusOr<TemporalDelimiterObu> obu =
       TemporalDelimiterObu::CreateFromBuffer(ObuHeader(), source_data.size(),
@@ -140,9 +141,9 @@ TEST(CreateFromBuffer, SetsObuType) {
 
 TEST(CreateFromBuffer, DoesNotConsumeBufferWhenObuPayloadSizeIsZero) {
   const int64_t kObuPayloadSize = 0;
-  std::vector<uint8_t> source_data = {99};
-  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
-      absl::MakeConstSpan(source_data));
+  const std::vector<uint8_t> source_data = {99};
+  auto buffer =
+      MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(source_data));
   EXPECT_THAT(TemporalDelimiterObu::CreateFromBuffer(ObuHeader(),
                                                      kObuPayloadSize, *buffer),
               IsOk());

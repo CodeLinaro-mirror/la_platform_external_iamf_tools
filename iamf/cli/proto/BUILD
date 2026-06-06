@@ -1,13 +1,15 @@
 # Protos for IAMF data.
 
-load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
-load("@com_google_protobuf//bazel:py_proto_library.bzl", "py_proto_library")
-# [internal] load cc_proto_library.bzl
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 
 package(default_visibility = [
     # TODO(b/400697000): Break up visibility for the api directory.
     "//iamf/api:__subpackages__",
     "//iamf/cli:__subpackages__",
+    "//iamf/common/utils/tests:__subpackages__",
+    "//iamf/include:__subpackages__",
 ])
 
 # keep-sorted start block=yes prefix_order=proto_library,cc_proto_library newline_separated=yes
@@ -38,6 +40,12 @@ proto_library(
 )
 
 proto_library(
+    name = "element_gain_offset_config_proto",
+    srcs = ["element_gain_offset_config.proto"],
+    deps = [":types_proto"],
+)
+
+proto_library(
     name = "encoder_control_metadata_proto",
     srcs = ["encoder_control_metadata.proto"],
     deps = [":output_audio_format_proto"],
@@ -50,9 +58,15 @@ proto_library(
 )
 
 proto_library(
+    name = "metadata_obu_proto",
+    srcs = ["metadata_obu.proto"],
+)
+
+proto_library(
     name = "mix_presentation_proto",
     srcs = ["mix_presentation.proto"],
     deps = [
+        ":element_gain_offset_config_proto",
         ":obu_header_proto",
         ":param_definitions_proto",
     ],
@@ -99,6 +113,11 @@ proto_library(
 )
 
 proto_library(
+    name = "types_proto",
+    srcs = ["types.proto"],
+)
+
+proto_library(
     name = "user_metadata_proto",
     srcs = ["user_metadata.proto"],
     deps = [
@@ -108,6 +127,7 @@ proto_library(
         ":codec_config_proto",
         ":encoder_control_metadata_proto",
         ":ia_sequence_header_proto",
+        ":metadata_obu_proto",
         ":mix_presentation_proto",
         ":parameter_block_proto",
         ":temporal_delimiter_proto",
@@ -136,6 +156,11 @@ cc_proto_library(
 )
 
 cc_proto_library(
+    name = "element_gain_offset_config_cc_proto",
+    deps = [":element_gain_offset_config_proto"],
+)
+
+cc_proto_library(
     name = "encoder_control_metadata_cc_proto",
     deps = [":encoder_control_metadata_proto"],
 )
@@ -143,6 +168,11 @@ cc_proto_library(
 cc_proto_library(
     name = "ia_sequence_header_cc_proto",
     deps = [":ia_sequence_header_proto"],
+)
+
+cc_proto_library(
+    name = "metadata_obu_cc_proto",
+    deps = [":metadata_obu_proto"],
 )
 
 cc_proto_library(
@@ -186,6 +216,11 @@ cc_proto_library(
 )
 
 cc_proto_library(
+    name = "types_cc_proto",
+    deps = [":types_proto"],
+)
+
+cc_proto_library(
     name = "user_metadata_cc_proto",
     deps = [":user_metadata_proto"],
 )
@@ -198,6 +233,11 @@ py_proto_library(
 py_proto_library(
     name = "parameter_data_py_pb2",
     deps = [":parameter_data_proto"],
+)
+
+py_proto_library(
+    name = "test_vector_metadata_py_pb2",
+    deps = [":test_vector_metadata_proto"],
 )
 
 py_proto_library(

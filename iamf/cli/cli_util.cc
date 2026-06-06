@@ -15,7 +15,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <list>
 #include <string>
 #include <utility>
 #include <variant>
@@ -23,19 +22,21 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/log/log.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "iamf/cli/audio_element_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/common/utils/sample_processing_utils.h"
+#include "iamf/common/utils/validation_utils.h"
 #include "iamf/obu/audio_element.h"
-#include "iamf/obu/codec_config.h"
-#include "iamf/obu/demixing_param_definition.h"
 #include "iamf/obu/mix_presentation.h"
-#include "iamf/obu/param_definition_variant.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -70,56 +71,33 @@ absl::Status InsertParamDefinitionAndCheckEquivalence(
   }
 
   return absl::OkStatus();
-};
+}
 
-void FillReconGainAuxiliaryData(
+absl::Status FillReconGainAuxiliaryData(
     const AudioElementWithData& audio_element,
     std::vector<ReconGainParamDefinition::ReconGainAuxiliaryData>& aux_data) {
-  const auto& channel_config =
-      std::get<ScalableChannelLayoutConfig>(audio_element.obu.config_);
-  aux_data.resize(channel_config.num_layers);
-  for (int l = 0; l < channel_config.num_layers; l++) {
-    aux_data[l].recon_gain_is_present_flag =
-        (channel_config.channel_audio_layer_configs[l]
-             .recon_gain_is_present_flag == 1);
-    aux_data[l].channel_numbers_for_layer =
-        audio_element.channel_numbers_for_layers[l];
+  const auto* channel_config =
+      std::get_if<ScalableChannelLayoutConfig>(&audio_element.obu.config_);
+  RETURN_IF_NOT_OK(ValidateNotNull(
+      channel_config,
+      "Channel config expected when there is a gain param definition."));
+  aux_data.reserve(channel_config->GetNumLayers());
+  for (int l = 0; l < channel_config->GetNumLayers(); l++) {
+    aux_data.emplace_back(ReconGainParamDefinition::ReconGainAuxiliaryData{
+        .recon_gain_is_present_flag =
+            channel_config->channel_audio_layer_configs[l]
+                .recon_gain_is_present_flag,
+        .channel_numbers_for_layer =
+            audio_element.channel_numbers_for_layers[l]});
   }
+  return absl::OkStatus();
 }
 
 }  // namespace
 
-bool IsStereoLayout(const Layout& layout) {
-  const Layout kStereoLayout = {
-      .layout_type = Layout::kLayoutTypeLoudspeakersSsConvention,
-      .specific_layout = LoudspeakersSsConventionLayout{
-          .sound_system = LoudspeakersSsConventionLayout::kSoundSystemA_0_2_0}};
-  return layout == kStereoLayout;
-}
-
-absl::Status GetIndicesForLayout(
-    const std::vector<MixPresentationSubMix>& mix_presentation_sub_mixes,
-    const Layout& layout, int& output_submix_index, int& output_layout_index) {
-  for (int s = 0; s < mix_presentation_sub_mixes.size(); s++) {
-    const auto& sub_mix = mix_presentation_sub_mixes[s];
-    for (int l = 0; l < sub_mix.layouts.size(); l++) {
-      const auto& mix_presentation_layout = sub_mix.layouts[l];
-      if (layout == mix_presentation_layout.loudness_layout) {
-        output_submix_index = s;
-        output_layout_index = l;
-        return absl::OkStatus();
-      }
-    }
-  }
-  return absl::InvalidArgumentError(
-      "No match found in the mix presentation submixes for the desired "
-      "layout.");
-}
-
 absl::Status CollectAndValidateParamDefinitions(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements,
-    const std::list<MixPresentationObu>& mix_presentation_obus,
+    const DescriptorObus::AudioElementsById& audio_elements,
+    const DescriptorObus::MixPresentationObus& mix_presentation_obus,
     absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>&
         param_definition_variants) {
   param_definition_variants.clear();
@@ -143,16 +121,17 @@ absl::Status CollectAndValidateParamDefinitions(
           ReconGainParamDefinition recon_gain_param_definition =
               std::get<ReconGainParamDefinition>(
                   audio_element_param.param_definition);
-          FillReconGainAuxiliaryData(audio_element,
-                                     recon_gain_param_definition.aux_data_);
+          RETURN_IF_NOT_OK(FillReconGainAuxiliaryData(
+              audio_element, recon_gain_param_definition.aux_data_));
           RETURN_IF_NOT_OK(InsertParamDefinitionAndCheckEquivalence(
               recon_gain_param_definition, param_definition_variants));
           break;
         }
         default:
-          LOG(WARNING) << "Ignoring parameter definition of type= "
-                       << param_definition_type << " in audio element= "
-                       << audio_element_id_for_debugging;
+          ABSL_LOG(WARNING)
+              << "Ignoring parameter definition of type= "
+              << param_definition_type
+              << " in audio element= " << audio_element_id_for_debugging;
           continue;
       }
     }
@@ -161,6 +140,16 @@ absl::Status CollectAndValidateParamDefinitions(
   for (const auto& mix_presentation_obu : mix_presentation_obus) {
     for (const auto& sub_mix : mix_presentation_obu.sub_mixes_) {
       for (const auto& audio_element : sub_mix.audio_elements) {
+        for (const auto& rendering_param_definition :
+             audio_element.rendering_config
+                 .rendering_config_param_definitions) {
+          RETURN_IF_NOT_OK(std::visit(
+              [&](const auto& value) -> absl::Status {
+                return InsertParamDefinitionAndCheckEquivalence(
+                    value, param_definition_variants);
+              },
+              rendering_param_definition.param_definition));
+        }
         RETURN_IF_NOT_OK(InsertParamDefinitionAndCheckEquivalence(
             audio_element.element_mix_gain, param_definition_variants));
       }
@@ -199,8 +188,8 @@ absl::Status WritePcmFrameToBuffer(
   // The input frame is arranged in (channel, time) axes. Interlace these in
   // the output PCM.
   size_t write_position = 0;
-  for (int t = 0; t < frame[0].size(); ++t) {
-    for (int c = 0; c < frame.size(); c++) {
+  for (size_t t = 0; t < frame[0].size(); ++t) {
+    for (size_t c = 0; c < frame.size(); c++) {
       const uint32_t sample = static_cast<uint32_t>(frame[c][t]);
       RETURN_IF_NOT_OK(WritePcmSample(sample, bit_depth, big_endian,
                                       buffer.data(), write_position));
@@ -236,14 +225,13 @@ absl::Status GetCommonSampleRateAndBitDepth(
     // No common bit-depth. The spec recommends the rendering output to be
     // resampled to 16-bits.
     common_bit_depth = 16;
-    requires_resampling = true;
   }
 
   return absl::OkStatus();
 }
 
 absl::Status GetCommonSamplesPerFrame(
-    const absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
+    const DescriptorObus::CodecConfigsById& codec_config_obus,
     uint32_t& common_samples_per_frame) {
   bool first = true;
   for (const auto& [unused_id, codec_config_obu] : codec_config_obus) {
@@ -265,8 +253,8 @@ absl::Status GetCommonSamplesPerFrame(
 
 void LogChannelNumbers(const std::string& name,
                        const ChannelNumbers& channel_numbers) {
-  LOG(INFO) << name << ": [" << channel_numbers.surround << "."
-            << channel_numbers.lfe << "." << channel_numbers.height << "]";
+  ABSL_VLOG(1) << name << ": [" << channel_numbers.surround << "."
+               << channel_numbers.lfe << "." << channel_numbers.height << "]";
 }
 
 }  // namespace iamf_tools

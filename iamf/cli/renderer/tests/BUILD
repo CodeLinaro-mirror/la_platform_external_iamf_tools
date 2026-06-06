@@ -1,3 +1,5 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 package(default_visibility = ["//iamf/cli/renderer/tests:__subpackages__"])
 
 # keep-sorted start block=yes prefix_order=cc_test newline_separated=yes
@@ -10,11 +12,12 @@ cc_test(
         "//iamf/cli:demixing_module",
         "//iamf/cli/renderer:audio_element_renderer_ambisonics_to_channel",
         "//iamf/cli/tests:cli_test_utils",
-        "//iamf/obu:audio_element",
+        "//iamf/obu:ambisonics_config",
         "//iamf/obu:mix_presentation",
         "//iamf/obu:types",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "//iamf/obu/tests:obu_test_utils",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -23,11 +26,29 @@ cc_test(
     srcs = ["audio_element_renderer_base_test.cc"],
     deps = [
         "//iamf/cli/renderer:audio_element_renderer_base",
+        "//iamf/cli/tests:cli_test_utils",
         "//iamf/obu:types",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/types:span",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "audio_element_renderer_binaural_test",
+    srcs = ["audio_element_renderer_binaural_test.cc"],
+    deps = [
+        "//iamf/cli:audio_element_with_data",
+        "//iamf/cli:channel_label",
+        "//iamf/cli/renderer:audio_element_renderer_binaural",
+        "//iamf/cli/tests:cli_test_utils",
+        "//iamf/obu:ambisonics_config",
+        "//iamf/obu:audio_element",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -41,9 +62,10 @@ cc_test(
         "//iamf/cli/tests:cli_test_utils",
         "//iamf/obu:audio_element",
         "//iamf/obu:mix_presentation",
+        "//iamf/obu:parameter_data",
         "//iamf/obu:types",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -58,8 +80,8 @@ cc_test(
         "//iamf/obu:audio_element",
         "//iamf/obu:mix_presentation",
         "//iamf/obu:types",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -68,10 +90,10 @@ cc_test(
     srcs = ["loudspeakers_renderer_test.cc"],
     deps = [
         "//iamf/cli/renderer:loudspeakers_renderer",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/strings:string_view",
-        "@com_google_googletest//:gtest_main",
+        "//iamf/obu:parameter_data",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -83,10 +105,10 @@ cc_test(
         "//iamf/cli:demixing_module",
         "//iamf/cli/renderer:renderer_utils",
         "//iamf/obu:types",
-        "@com_google_absl//absl/log:check",
-        "@com_google_absl//absl/random",
-        "@com_google_absl//absl/types:span",
-        "@com_google_benchmark//:benchmark_main",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/types:span",
+        "@google_benchmark//:benchmark_main",
     ],
 )
 
@@ -94,14 +116,18 @@ cc_test(
     name = "renderer_utils_test",
     srcs = ["renderer_utils_test.cc"],
     deps = [
+        "//iamf/cli:audio_element_with_data",
         "//iamf/cli:channel_label",
         "//iamf/cli:demixing_module",
         "//iamf/cli/renderer:renderer_utils",
+        "//iamf/cli/tests:cli_test_utils",
+        "//iamf/obu:ambisonics_config",
         "//iamf/obu:mix_presentation",
         "//iamf/obu:types",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/types:span",
-        "@com_google_googletest//:gtest_main",
+        "//iamf/obu/tests:obu_test_utils",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 

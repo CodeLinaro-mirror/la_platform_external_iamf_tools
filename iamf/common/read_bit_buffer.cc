@@ -26,13 +26,12 @@
 #include <vector>
 
 #include "absl/functional/any_invocable.h"
-#include "absl/log/check.h"
-#include "absl/log/log.h"
+#include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
-#include "iamf/common/utils/bit_buffer_util.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/obu/types.h"
 
@@ -71,7 +70,7 @@ void ReadUnsignedLiteralBits(const std::vector<uint8_t>& bit_buffer,
                              int64_t& buffer_bit_offset,
                              int64_t& remaining_bits_to_read,
                              uint64_t& output) {
-  while (((buffer_bit_offset / 8) < bit_buffer.size()) &&
+  while ((static_cast<uint64_t>(buffer_bit_offset / 8) < bit_buffer.size()) &&
          remaining_bits_to_read > 0 && (buffer_bit_offset < buffer_size)) {
     uint8_t upper_bit = GetUpperBit(buffer_bit_offset, bit_buffer);
     output <<= 1;
@@ -86,7 +85,7 @@ void ReadUnsignedLiteralBytes(const std::vector<uint8_t>& bit_buffer,
                               int64_t& buffer_bit_offset,
                               int64_t& remaining_bits_to_read,
                               uint64_t& output) {
-  while (((buffer_bit_offset / 8) < bit_buffer.size()) &&
+  while ((static_cast<uint64_t>(buffer_bit_offset / 8) < bit_buffer.size()) &&
          remaining_bits_to_read > 0) {
     output <<= 8;
     output |= static_cast<uint64_t>(bit_buffer.at(buffer_bit_offset / 8));
@@ -184,6 +183,27 @@ absl::Status ReadBitBuffer::ReadSigned16(int16_t& output) {
   return absl::OkStatus();
 }
 
+// Reads an 8-bit signed integer in two's complement form from the read buffer.
+absl::Status ReadBitBuffer::ReadSigned8(int8_t& output) {
+  uint64_t value;
+  RETURN_IF_NOT_OK(ReadUnsignedLiteral(8, value));
+  output = static_cast<int8_t>(value);
+  return absl::OkStatus();
+}
+
+// Reads a 9-bit signed integer in two's complement form from the read buffer.
+absl::Status ReadBitBuffer::ReadSigned9(int16_t& output) {
+  uint64_t value;
+  RETURN_IF_NOT_OK(ReadUnsignedLiteral(9, value));
+  // Sign extend from 9 bits to 16 bits.
+  if (value & 0x100) {
+    output = static_cast<int16_t>(value | 0xfe00);
+  } else {
+    output = static_cast<int16_t>(value);
+  }
+  return absl::OkStatus();
+}
+
 // Reads a null terminated C-style string from the buffer.
 absl::Status ReadBitBuffer::ReadString(std::string& output) {
   // Read up to the first `kIamfMaxStringSize` characters. Exit after seeing the
@@ -210,7 +230,7 @@ absl::Status ReadBitBuffer::ReadULeb128(DecodedUleb128& uleb128) {
 
 absl::Status ReadBitBuffer::ReadULeb128(DecodedUleb128& uleb128,
                                         int8_t& encoded_uleb128_size) {
-  static const ByteAccumulator little_endian_accumulator =
+  const ByteAccumulator little_endian_accumulator =
       [&](uint64_t byte, int index, uint64_t& accumulated_value) {
         accumulated_value |= (byte & 0x7f) << (7 * index);
       };
@@ -223,7 +243,7 @@ absl::Status ReadBitBuffer::ReadULeb128(DecodedUleb128& uleb128,
 
 absl::Status ReadBitBuffer::ReadIso14496_1Expanded(uint32_t max_class_size,
                                                    uint32_t& size_of_instance) {
-  static const ByteAccumulator big_endian_accumulator =
+  const ByteAccumulator big_endian_accumulator =
       [](uint64_t byte, int /*index*/, uint64_t& accumulated_value) {
         accumulated_value = accumulated_value << 7 | (byte & 0x7f);
       };
@@ -254,23 +274,18 @@ ReadBitBuffer::ReadBitBuffer(size_t capacity_bytes, int64_t source_size_bits)
       source_size_bits_(source_size_bits),
       source_bit_offset_(0) {}
 
-bool ReadBitBuffer::IsDataAvailable() const {
-  const bool valid_data_in_buffer =
-      (buffer_bit_offset_ >= 0 && buffer_bit_offset_ < buffer_size_bits_);
-  const bool valid_data_in_source =
-      (source_bit_offset_ >= 0 && source_bit_offset_ < source_size_bits_);
-  return valid_data_in_buffer || valid_data_in_source;
-}
+bool ReadBitBuffer::IsDataAvailable() const { return NumBytesAvailable() > 0; }
 
-bool ReadBitBuffer::CanReadBytes(int64_t num_bytes_requested) const {
-  CHECK_GE(num_bytes_requested, 0);
-  CHECK(source_bit_offset_ >= 0 && source_bit_offset_ <= source_size_bits_);
+int64_t ReadBitBuffer::NumBytesAvailable() const {
+  ABSL_CHECK(source_bit_offset_ >= 0 &&
+             source_bit_offset_ <= source_size_bits_);
   const int64_t num_bytes_in_source =
       (source_size_bits_ - source_bit_offset_) / 8;
-  CHECK(buffer_bit_offset_ >= 0 && buffer_bit_offset_ <= buffer_size_bits_);
+  ABSL_CHECK(buffer_bit_offset_ >= 0 &&
+             buffer_bit_offset_ <= buffer_size_bits_);
   const int64_t num_bytes_in_buffer =
       (buffer_size_bits_ - buffer_bit_offset_) / 8;
-  return (num_bytes_in_source + num_bytes_in_buffer) >= num_bytes_requested;
+  return num_bytes_in_source + num_bytes_in_buffer;
 }
 
 int64_t ReadBitBuffer::Tell() {
@@ -289,10 +304,10 @@ absl::Status ReadBitBuffer::Seek(const int64_t position) {
         absl::StrCat("Invalid source position: ", position));
   }
 
-  if (position >= source_size_bits_) {
+  if (position > source_size_bits_) {
     return absl::ResourceExhaustedError(
         absl::StrCat("Not enough bits in source: position= ", position,
-                     " >= #(bits in source)= ", source_size_bits_));
+                     " > #(bits in source)= ", source_size_bits_));
   }
 
   // Simply move the `buffer_bit_offset_` if the requested position lies
@@ -320,6 +335,10 @@ absl::Status ReadBitBuffer::Seek(const int64_t position) {
   return absl::OkStatus();
 }
 
+absl::Status ReadBitBuffer::IgnoreBytes(int64_t num_bytes) {
+  return Seek(Tell() + num_bytes * 8);
+}
+
 absl::Status ReadBitBuffer::ReadUnsignedLiteralInternal(const int num_bits,
                                                         const int max_num_bits,
                                                         uint64_t& output) {
@@ -331,6 +350,9 @@ absl::Status ReadBitBuffer::ReadUnsignedLiteralInternal(const int num_bits,
   }
   if (buffer_bit_offset_ < 0) {
     return absl::InvalidArgumentError("buffer_bit_offset_ must be >= 0.");
+  }
+  if (Tell() + num_bits > source_size_bits_) {
+    return absl::ResourceExhaustedError("Not enough bits to read");
   }
   output = 0;
 
@@ -348,7 +370,7 @@ absl::Status ReadBitBuffer::ReadUnsignedLiteralInternal(const int num_bits,
   if (expected_final_position / 8 == Tell() / 8) {
     ReadUnsignedLiteralBits(bit_buffer_, buffer_size_bits_, buffer_bit_offset_,
                             remaining_bits_to_read, output);
-    CHECK_EQ(remaining_bits_to_read, 0) << remaining_bits_to_read;
+    ABSL_CHECK_EQ(remaining_bits_to_read, 0) << remaining_bits_to_read;
     return absl::OkStatus();
   }
 
@@ -371,7 +393,7 @@ absl::Status ReadBitBuffer::ReadUnsignedLiteralInternal(const int num_bits,
         std::min(buffer_size_bits_ - buffer_bit_offset_,
                  (remaining_bits_to_read / 8) * 8);
 
-    CHECK(CanReadByteAligned(buffer_bit_offset_, num_bits_from_buffer));
+    ABSL_CHECK(CanReadByteAligned(buffer_bit_offset_, num_bits_from_buffer));
     remaining_bits_to_read -= num_bits_from_buffer;
     ReadUnsignedLiteralBytes(bit_buffer_, buffer_bit_offset_,
                              num_bits_from_buffer, output);
@@ -380,9 +402,10 @@ absl::Status ReadBitBuffer::ReadUnsignedLiteralInternal(const int num_bits,
   // Read the final several bits in the last byte.
   int64_t num_bits_in_final_byte = expected_final_position % 8;
   remaining_bits_to_read -= num_bits_in_final_byte;
+  RETURN_IF_NOT_OK(Seek(Tell()));
   ReadUnsignedLiteralBits(bit_buffer_, buffer_size_bits_, buffer_bit_offset_,
                           num_bits_in_final_byte, output);
-  CHECK_EQ(remaining_bits_to_read, 0) << remaining_bits_to_read;
+  ABSL_CHECK_EQ(remaining_bits_to_read, 0) << remaining_bits_to_read;
   return absl::OkStatus();
 }
 
@@ -395,8 +418,9 @@ MemoryBasedReadBitBuffer::CreateFromSpan(absl::Span<const uint8_t> source) {
 
 absl::Status MemoryBasedReadBitBuffer::LoadBytesToBuffer(int64_t starting_byte,
                                                          int64_t num_bytes) {
-  if (starting_byte > source_vector_.size() ||
-      (starting_byte + num_bytes) > source_vector_.size()) {
+  if (static_cast<uint64_t>(starting_byte) > source_vector_.size() ||
+      (static_cast<uint64_t>(starting_byte) + num_bytes) >
+          source_vector_.size()) {
     return absl::InvalidArgumentError(
         "Invalid starting or ending position to read from the vector");
   }
@@ -418,11 +442,11 @@ std::unique_ptr<FileBasedReadBitBuffer>
 FileBasedReadBitBuffer::CreateFromFilePath(
     const int64_t capacity_bytes, const std::filesystem::path& file_path) {
   if (capacity_bytes < 0) {
-    LOG(ERROR) << "FileBasedReadBitBuffer capacity_bytes must be >= 0.";
+    ABSL_LOG(ERROR) << "FileBasedReadBitBuffer capacity_bytes must be >= 0.";
     return nullptr;
   }
   if (!std::filesystem::exists(file_path)) {
-    LOG(ERROR) << "File not found: " << file_path;
+    ABSL_LOG(ERROR) << "File not found: " << file_path;
     return nullptr;
   }
   std::ifstream ifs(file_path, std::ios::binary | std::ios::in);
@@ -430,7 +454,7 @@ FileBasedReadBitBuffer::CreateFromFilePath(
   const auto file_size = static_cast<size_t>(ifs.tellg());
   ifs.seekg(0, ifs.beg);
   if (!ifs.good()) {
-    LOG(ERROR) << "Error accessing " << file_path;
+    ABSL_LOG(ERROR) << "Error accessing " << file_path;
     return nullptr;
   }
 
@@ -460,7 +484,7 @@ FileBasedReadBitBuffer::FileBasedReadBitBuffer(size_t capacity_bytes,
 std::unique_ptr<StreamBasedReadBitBuffer> StreamBasedReadBitBuffer::Create(
     int64_t capacity_bytes) {
   if (capacity_bytes < 0) {
-    LOG(ERROR) << "StreamBasedReadBitBuffer capacity_bytes must be >= 0.";
+    ABSL_LOG(ERROR) << "StreamBasedReadBitBuffer capacity_bytes must be >= 0.";
     return nullptr;
   }
   // Since this is a stream based buffer, we do not initialize with any data.
@@ -489,7 +513,7 @@ absl::Status StreamBasedReadBitBuffer::PushBytes(
 // while simultaneously being less time-efficient (since it takes time to remove
 // elements from the source vector).
 absl::Status StreamBasedReadBitBuffer::Flush(int64_t num_bytes) {
-  if (num_bytes > source_vector_.size()) {
+  if (static_cast<uint64_t>(num_bytes) > source_vector_.size()) {
     return absl::InvalidArgumentError(
         "Cannot flush more bytes than are in the source.");
   }

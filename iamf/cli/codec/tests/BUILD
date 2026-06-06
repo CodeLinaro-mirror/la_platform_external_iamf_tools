@@ -1,3 +1,6 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 # keep-sorted start block=yes prefix_order=cc_library,cc_test newline_separated=yes
 cc_library(
     name = "encoder_test_base",
@@ -8,11 +11,26 @@ cc_library(
         "//iamf/cli:audio_frame_with_data",
         "//iamf/cli/codec:encoder_base",
         "//iamf/obu:audio_frame",
+        "//iamf/obu:substream_channel_count",
         "//iamf/obu:types",
-        "@com_google_absl//absl/memory",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest",
+        "@abseil-cpp//absl/memory",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_test(
+    name = "aac_decoder_test",
+    srcs = ["aac_decoder_test.cc"],
+    deps = [
+        "//iamf/cli/codec:aac_decoder",
+        "//iamf/cli/codec:decoder_base",
+        "//iamf/obu:substream_channel_count",
+        "//iamf/obu/decoder_config:aac_decoder_config",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -25,10 +43,10 @@ cc_test(
         "//iamf/cli/proto:codec_config_cc_proto",
         "//iamf/obu:codec_config",
         "//iamf/obu:obu_header",
+        "//iamf/obu:substream_channel_count",
         "//iamf/obu/decoder_config:aac_decoder_config",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -37,8 +55,10 @@ cc_test(
     srcs = ["decoder_base_test.cc"],
     deps = [
         "//iamf/cli/codec:decoder_base",
-        "@com_google_absl//absl/status",
-        "@com_google_googletest//:gtest_main",
+        "//iamf/obu:substream_channel_count",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -47,14 +67,17 @@ cc_test(
     srcs = ["encoder_base_test.cc"],
     deps = [
         "//iamf/cli:audio_frame_with_data",
+        "//iamf/cli:descriptor_obus",
         "//iamf/cli/codec:encoder_base",
+        "//iamf/cli/tests:cli_test_utils",
         "//iamf/obu:audio_frame",
         "//iamf/obu:codec_config",
         "//iamf/obu:obu_header",
+        "//iamf/obu:substream_channel_count",
         "//iamf/obu:types",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -63,8 +86,10 @@ cc_test(
     srcs = ["flac_decoder_stream_callbacks_test.cc"],
     deps = [
         "//iamf/cli/codec:flac_decoder_stream_callbacks",
-        "@com_google_googletest//:gtest_main",
+        "//iamf/cli/tests:cli_test_utils",
+        "//iamf/obu:types",
         "@flac//:src",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -74,8 +99,11 @@ cc_test(
     deps = [
         "//iamf/cli/codec:decoder_base",
         "//iamf/cli/codec:flac_decoder",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "//iamf/cli/tests:cli_test_utils",
+        "//iamf/obu:substream_channel_count",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -88,10 +116,10 @@ cc_test(
         "//iamf/cli/proto:codec_config_cc_proto",
         "//iamf/obu:codec_config",
         "//iamf/obu:obu_header",
+        "//iamf/obu:substream_channel_count",
         "//iamf/obu/decoder_config:flac_decoder_config",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -102,12 +130,13 @@ cc_test(
     deps = [
         "//iamf/cli/codec:decoder_base",
         "//iamf/cli/codec:lpcm_decoder",
-        "//iamf/obu:codec_config",
-        "//iamf/obu:obu_header",
+        "//iamf/common/utils:numeric_utils",
+        "//iamf/obu:substream_channel_count",
+        "//iamf/obu:types",
         "//iamf/obu/decoder_config:lpcm_decoder_config",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -120,9 +149,24 @@ cc_test(
         "//iamf/cli/codec:lpcm_encoder",
         "//iamf/obu:codec_config",
         "//iamf/obu:obu_header",
+        "//iamf/obu:substream_channel_count",
         "//iamf/obu/decoder_config:lpcm_decoder_config",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "opus_decoder_test",
+    srcs = ["opus_decoder_test.cc"],
+    deps = [
+        "//iamf/cli/codec:decoder_base",
+        "//iamf/cli/codec:opus_decoder",
+        "//iamf/obu:substream_channel_count",
+        "//iamf/obu/decoder_config:opus_decoder_config",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -131,13 +175,17 @@ cc_test(
     srcs = ["opus_encoder_test.cc"],
     deps = [
         ":encoder_test_base",
+        "//iamf/cli:descriptor_obus",
         "//iamf/cli/codec:opus_encoder",
-        "//iamf/cli/proto:codec_config_cc_proto",
+        "//iamf/cli/tests:cli_test_utils",
         "//iamf/obu:codec_config",
         "//iamf/obu:obu_header",
+        "//iamf/obu:substream_channel_count",
+        "//iamf/obu:types",
         "//iamf/obu/decoder_config:opus_decoder_config",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
+        "@libopus",
     ],
 )
 

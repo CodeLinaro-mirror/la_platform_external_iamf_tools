@@ -10,6 +10,40 @@ several files associated with it.
 -   Rendered WAV file (per `mix_presentation_id` x, sub mix index y, layout
     index z): `test_000012_rendered_id_x_sub_mix_y_layout_z.wav`
 
+## Generate Test Suite
+
+`generate_test_suite` is a script which runs the encoder to generate several
+test suite files.
+
+Prerequisites:
+
+-   The path to a built `encoder_main`, usually
+    `bazel-bin/iamf/cli/encoder_main`.
+
+Note that example commands below assume a working directory of `iamf_tools`.
+
+Run the test suite.
+
+Arguments:
+
+`encoder_bin`, full path to the built `encoder_main` tool. `test_data_dir`, full
+path to folder containing `.textproto` and reference `.wav` files. `output_dir`,
+full path to write IAMF files produced by `encoder_main`.
+
+For a simple configuration, this example will dump all files to the
+`output_dir`.
+
+```
+bazel run -c opt iamf/cli/testdata:generate_test_suite --  --encoder_bin=bazel-bin/iamf/cli/encoder_main  --test_data_dir=$PWD/iamf/cli/testdata/ --output_dir=/tmp/iamf_artifacts
+```
+
+Extra arguments:
+
+`regex_filter`, optionally included, regex to filter output files. For example
+`--regex_filter="000100"` will run a single file, or
+`--regex_filter="0001\d{2}"` will process files in the range [test_000100,
+test_000199].
+
 ## .textproto files
 
 Theses file describe metadata about the test vector to encode an
@@ -34,7 +68,7 @@ Theses file describe metadata about the test vector to encode an
 -   `base_test`: The recommended textproto to diff against.
 -   Other fields refer to the OBUs and data within the test vector.
 
-# Input WAV files
+## Input WAV files
 
 Test vectors may have multiple substreams with several input .wav files. These
 .wav files may be shared with other test vectors. The .textproto file has a
@@ -49,6 +83,7 @@ Title                                                | Summary                  
 `audiolab-acoustic-guitar_2OA_470_ALLRAD_concat.wav` | Clip of a guitar playing which which is repeated once using 7.1.4.                                                  | 12       | 48kHz       | pcm_s16le | 22.77s
 `dialog_clip_stereo.wav`                             | English dialog.                                                                                                     | 2        | 48kHz       | pcm_s16le | 5s
 `Mechanism_5s_32bit.wav`                             | Mechanical noises using 7.1.4.                                                                                      | 12       | 48kHz       | pcm_s32le | 5s
+`Mechanism_5s_24bit.wav`                             | Mechanical noises using 7.1.4.                                                                                      | 12       | 48kHz       | pcm_s24le | 5s
 `Mechanism_5s.wav`                                   | Mechanical noises using 7.1.4.                                                                                      | 12       | 48kHz       | pcm_s16le | 5s
 `Mechanism_5s_44100hz_s16le.wav`                     | Mechanical noises using 7.1.4.                                                                                      | 12       | 44.1k       | pcm_s16le | 5s
 `sample1_48kHz_stereo.wav`                           | Sawtooth wave.                                                                                                      | 2        | 48kHz       | pcm_s16le | 5s
@@ -58,18 +93,18 @@ Title                                                | Summary                  
 `sawtooth_10000_stereo_48kHz.wav`                    | Sawtooth wave.                                                                                                      | 2        | 48kHz       | pcm_s16le | 500ms
 `sawtooth_100_stereo.wav`                            | Sawtooth wave.                                                                                                      | 2        | 16kHz       | pcm_s16le | 500ms
 `sawtooth_8000_toa_48kHz.wav`                        | Sawtooth wave using third-order ambisonics.                                                                         | 16       | 48kHz       | pcm_s16le | 500ms
-`sine_1000_16kHz_512ms.wav`                          | Sine wave.                                                                                                          | 2        | 16kHz       | pcm_s16le | 512ms
+`sine_1000_16khz_512ms.wav`                          | Sine wave.                                                                                                          | 2        | 16kHz       | pcm_s16le | 512ms
 `sine_1000_16khz_512ms_s32le.wav`                    | Sine wave.                                                                                                          | 1        | 16kHz       | pcm_s32le | 512ms
-`sine_1000_48kHz_512ms.wav`                          | Sine wave.                                                                                                          | 2        | 48kHz       | pcm_s16le | 512ms
+`sine_1000_48khz_512ms.wav`                          | Sine wave.                                                                                                          | 2        | 48kHz       | pcm_s16le | 512ms
 `sine_1000_48kHz.wav`                                | Sine wave.                                                                                                          | 2        | 48kHz       | pcm_s16le | 500ms
-`sine_1000_4oa_48kHz.wav`                            | Sine wave using fourth-order ambisonics.                                                                            | 25       | 48kHz       | pcm_s16le | 5000ms
+`sine_1000_4oa_48khz.wav`                            | Sine wave using fourth-order ambisonics.                                                                            | 25       | 48kHz       | pcm_s16le | 5000ms
 `sine_1500_stereo_48khz_-15dBFS.wav`                 | Sine wave using at -15dBFS.                                                                                         | 2        | 48kHz       | pcm_s16le | 5000ms
 `stereo_8_samples_48khz_s16le.wav`                   | Tiny test file. The first channel encodes 1, 2, ... 8. The second channel encodes 65535, 65534, ... 65528.          | 2        | 48kHz       | pcm_s16le | 8 samples
 `stereo_8_samples_48khz_s24le.wav`                   | Tiny test file. The first channel encodes 1, 2, ... 8. The second channel encodes 16777216, 16777215, ... 16777209. | 2        | 48kHz       | pcm_s24le | 8 samples
 `Transport_TOA_5s.wav`                               | Short clip of vehicles driving by using third-order ambisonics.                                                     | 16       | 48kHz       | pcm_s16le | 5s
 `Transport_9.1.6_5s.wav`                             | Short clip of vehicles driving by using 9.1.6.                                                                      | 16       | 48kHz       | pcm_s16le | 5s
 
-# Output WAV files
+## Output WAV files
 
 Output wav files are based on the
 [layout](https://aomediacodec.github.io/iamf/#syntax-layout) in the mix
@@ -92,4 +127,5 @@ Sound System 10         | IAMF                     | L7, R7, C, LFE, Lss7, Rss7,
 Sound System 11         | IAMF                     | L3, R3, C, LFE, Ltf3, Rtf3,
 Sound System 12         | IAMF                     | C
 Sound System 13         | IAMF                     | FL, FR, FC, LFE, BL, BR, FLc, FRc, SiL, SiR, TpFL, TpFR, TpBL, TpBR, TpSiL, TpSiR
+Sound System 14         | IAMF                     | L, R, C, LFE, Lss, Rss, Lrs, Rrs, Ltf, Rtf, Ltb, Rtb, TpC, BtFL, BtFR, BtBL, BtBR
 Binaural Layout         | IAMF                     | L2, R2

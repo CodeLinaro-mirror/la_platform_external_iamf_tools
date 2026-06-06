@@ -21,14 +21,14 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/log/check.h"
-#include "absl/log/log.h"
+#include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/cli_util.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/parameter_block.pb.h"
@@ -39,11 +39,14 @@
 #include "iamf/common/utils/numeric_utils.h"
 #include "iamf/common/utils/validation_utils.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
-#include "iamf/obu/demixing_param_definition.h"
 #include "iamf/obu/mix_gain_parameter_data.h"
-#include "iamf/obu/param_definition_variant.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/demixing_param_definition.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
+#include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/parameter_block.h"
+#include "iamf/obu/parameter_data.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
 
@@ -201,7 +204,7 @@ absl::Status ConvertReconGainsAndFlags(
   computed_recon_gains.resize(12, 0);
   computed_recon_gain_flag = 0;
   for (const auto& [label, recon_gain] : label_to_recon_gain) {
-    LOG_IF(INFO, additional_logging)
+    ABSL_LOG_IF(INFO, additional_logging)
         << "Recon Gain[" << label << "]= " << recon_gain;
 
     // Bit position is based on Figure 5 of the Spec.
@@ -247,7 +250,7 @@ absl::Status ConvertReconGainsAndFlags(
         // `kLFE` is never demixed. Skipping bit position = 11.
         break;
       default:
-        LOG(ERROR) << "Unrecognized demixed channel label: " << label;
+        ABSL_LOG(ERROR) << "Unrecognized demixed channel label: " << label;
     }
     computed_recon_gain_flag |= 1 << bit_position;
     computed_recon_gains[bit_position] =
@@ -274,7 +277,7 @@ absl::Status ComputeReconGains(
     RETURN_IF_NOT_OK(FindDemixedChannels(accumulated_channels, layer_channels,
                                          &demixed_channel_labels));
 
-    LOG_IF(INFO, additional_recon_gains_logging) << "Demixed channels: ";
+    ABSL_LOG_IF(INFO, additional_recon_gains_logging) << "Demixed channels: ";
     for (const auto& label : demixed_channel_labels) {
       RETURN_IF_NOT_OK(ReconGainGenerator::ComputeReconGain(
           label, labeled_samples, label_to_decoded_samples,
@@ -375,7 +378,7 @@ absl::Status GenerateReconGainSubblock(
     const auto accumulated_channels =
         (layer_index > 0 ? param_definition->aux_data_[layer_index - 1]
                                .channel_numbers_for_layer
-                         : ChannelNumbers{0, 0, 0});
+                         : ChannelNumbers{0, 0, 0, 0});
     RETURN_IF_NOT_OK(
         ComputeReconGains(layer_index, layer_channels, accumulated_channels,
                           additional_recon_gains_logging,
@@ -394,10 +397,10 @@ absl::Status GenerateReconGainSubblock(
     for (int i = 0; i < 12; i++) {
       if (user_recon_gains[i] != computed_recon_gains[i]) {
         // Find all mismatches before returning an error.
-        LOG(ERROR) << "Computed recon gain [" << i
-                   << "] different from what user specified: "
-                   << absl::StrCat(computed_recon_gains[i]) << " vs "
-                   << absl::StrCat(user_recon_gains[i]);
+        ABSL_LOG(ERROR) << "Computed recon gain [" << i
+                        << "] different from what user specified: "
+                        << absl::StrCat(computed_recon_gains[i]) << " vs "
+                        << absl::StrCat(user_recon_gains[i]);
         recon_gains_match = false;
       }
     }
@@ -415,14 +418,9 @@ absl::Status GenerateParameterBlockSubblock(
     const IdLabeledFrameMap* id_to_labeled_frame,
     const IdLabeledFrameMap* id_to_labeled_decoded_frame,
     const ParamDefinitionVariant& param_definition_variant,
-    const bool include_subblock_duration, const int subblock_index,
+    const int subblock_index,
     const iamf_tools_cli_proto::ParameterSubblock& metadata_subblock,
     ParameterBlockObu& obu) {
-  if (include_subblock_duration) {
-    RETURN_IF_NOT_OK(obu.SetSubblockDuration(
-        subblock_index, metadata_subblock.subblock_duration()));
-  }
-
   auto& obu_subblock_param_data = obu.subblocks_[subblock_index].param_data;
   const auto param_definition_type =
       GetParameterDefinitionType(param_definition_variant);
@@ -490,9 +488,11 @@ absl::Status PopulateCommonFields(
     ParameterBlockWithData& parameter_block_with_data) {
   // Get the duration from the parameter definition or the OBU itself as
   // applicable.
-  const DecodedUleb128 duration = param_definition.param_definition_mode_ == 1
-                                      ? parameter_block_metadata.duration()
-                                      : param_definition.duration_;
+  const DecodedUleb128 duration =
+      param_definition.param_definition_mode_ ==
+              ParamDefinition::kModeScheduleInParameterBlock
+          ? parameter_block_metadata.duration()
+          : param_definition.duration_;
 
   // Populate the timing information.
   RETURN_IF_NOT_OK(global_timing_module.GetNextParameterBlockTimestamps(
@@ -501,23 +501,33 @@ absl::Status PopulateCommonFields(
       parameter_block_with_data.start_timestamp,
       parameter_block_with_data.end_timestamp));
 
-  // Populate the OBU.
-  const DecodedUleb128 parameter_id = parameter_block_metadata.parameter_id();
-  parameter_block_with_data.obu = std::make_unique<ParameterBlockObu>(
-      GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
-      parameter_id, param_definition);
-
-  // Several fields are dependent on `param_definition_mode`.
-  if (param_definition.param_definition_mode_ == 1) {
-    RETURN_IF_NOT_OK(parameter_block_with_data.obu->InitializeSubblocks(
-        parameter_block_metadata.duration(),
-        parameter_block_metadata.constant_subblock_duration(),
-        parameter_block_metadata.num_subblocks()));
+  // Create the OBU.
+  if (param_definition.param_definition_mode_ ==
+      ParamDefinition::kModeScheduleInParamDefinition) {
+    // Timing shared in the parameter definition.
+    parameter_block_with_data.obu = ParameterBlockObu::CreateMode0(
+        GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
+        param_definition);
+  } else if (parameter_block_metadata.constant_subblock_duration() > 0) {
+    // Timing inferred per parameter block, by the constant subblock duration.
+    parameter_block_with_data.obu =
+        ParameterBlockObu::CreateMode1ConstantSubblockDuration(
+            GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
+            param_definition, parameter_block_metadata.duration(),
+            parameter_block_metadata.constant_subblock_duration());
   } else {
-    RETURN_IF_NOT_OK(parameter_block_with_data.obu->InitializeSubblocks());
+    // Timing is explicitly specified per subblock in the OBU.
+    std::vector<DecodedUleb128> subblock_durations;
+    subblock_durations.reserve(parameter_block_metadata.subblocks_size());
+    for (const auto& subblock : parameter_block_metadata.subblocks()) {
+      subblock_durations.push_back(subblock.subblock_duration());
+    }
+    parameter_block_with_data.obu =
+        ParameterBlockObu::CreateMode1VariableSubblockDuration(
+            GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
+            param_definition, subblock_durations);
   }
-
-  return absl::OkStatus();
+  return ValidateNotNull(parameter_block_with_data.obu, "ParameterBlockObu");
 }
 
 absl::Status PopulateSubblocks(
@@ -532,11 +542,6 @@ absl::Status PopulateSubblocks(
   auto& parameter_block_obu = *output_parameter_block.obu;
   const DecodedUleb128 num_subblocks = parameter_block_obu.GetNumSubblocks();
 
-  // All subblocks will include `subblock_duration` or none will include it.
-  const bool include_subblock_duration =
-      GetParameterDefinitionMode(param_definition_variant) == 1 &&
-      parameter_block_obu.GetConstantSubblockDuration() == 0;
-
   if (num_subblocks != parameter_block_metadata.subblocks_size()) {
     return absl::InvalidArgumentError(
         absl::StrCat("Expected ", num_subblocks, " subblocks, got ",
@@ -546,8 +551,8 @@ absl::Status PopulateSubblocks(
     RETURN_IF_NOT_OK(GenerateParameterBlockSubblock(
         override_computed_recon_gains, additional_recon_gains_logging,
         id_to_labeled_frame, id_to_labeled_decoded_frame,
-        param_definition_variant, include_subblock_duration, i,
-        parameter_block_metadata.subblocks(i), parameter_block_obu));
+        param_definition_variant, i, parameter_block_metadata.subblocks(i),
+        parameter_block_obu));
   }
 
   return absl::OkStatus();
@@ -556,33 +561,46 @@ absl::Status PopulateSubblocks(
 void LogParameterBlockObus(
     const std::list<ParameterBlockWithData>& output_parameter_blocks) {
   for (const auto& parameter_block_with_data : output_parameter_blocks) {
-    CHECK_NE(parameter_block_with_data.obu, nullptr);
+    ABSL_CHECK_NE(parameter_block_with_data.obu, nullptr);
     parameter_block_with_data.obu->PrintObu();
-    LOG(INFO) << "  // start_timestamp= "
-              << parameter_block_with_data.start_timestamp;
-    LOG(INFO) << "  // end_timestamp= "
-              << parameter_block_with_data.end_timestamp;
+    ABSL_LOG(INFO) << "  // start_timestamp= "
+                   << parameter_block_with_data.start_timestamp;
+    ABSL_LOG(INFO) << "  // end_timestamp= "
+                   << parameter_block_with_data.end_timestamp;
   }
 }
 
 }  // namespace
 
 absl::Status ParameterBlockGenerator::Initialize(
-    const absl::flat_hash_map<DecodedUleb128, AudioElementWithData>&
-        audio_elements) {
+    const DescriptorObus::AudioElementsById& audio_elements) {
   for (const auto& [parameter_id, param_definition_variant] :
        param_definition_variants_) {
     const auto param_definition_type =
         GetParameterDefinitionType(param_definition_variant);
     RETURN_IF_NOT_OK(
         ValidateHasValue(param_definition_type, "param_definition_type"));
-    if (param_definition_type !=
-            ParamDefinition::kParameterDefinitionDemixing &&
-        param_definition_type != ParamDefinition::kParameterDefinitionMixGain &&
-        param_definition_type !=
-            ParamDefinition::kParameterDefinitionReconGain) {
-      return absl::InvalidArgumentError(
-          absl::StrCat("Unsupported parameter type: ", *param_definition_type));
+    switch (*param_definition_type) {
+      using enum ParamDefinition::ParameterDefinitionType;
+      case kParameterDefinitionDemixing:
+      case kParameterDefinitionMixGain:
+      case kParameterDefinitionReconGain:
+        break;
+      case kParameterDefinitionPolar:
+      case kParameterDefinitionCart8:
+      case kParameterDefinitionCart16:
+      case kParameterDefinitionDualPolar:
+      case kParameterDefinitionDualCart8:
+      case kParameterDefinitionDualCart16:
+        // TODO(b/469407874): Support position parameter blocks fully in this
+        //                    class.
+        ABSL_LOG(WARNING) << "Ignoring parameter definition of type= "
+                          << *param_definition_type
+                          << " with parameter ID= " << parameter_id;
+        break;
+      default:
+        return absl::InvalidArgumentError(absl::StrCat(
+            "Unsupported parameter type: ", *param_definition_type));
     }
   }
 
@@ -634,8 +652,6 @@ absl::Status ParameterBlockGenerator::GenerateMixGain(
   return absl::OkStatus();
 }
 
-// TODO(b/306319126): Generate Recon Gain iteratively now that the audio frame
-//                    decoder decodes iteratively.
 absl::Status ParameterBlockGenerator::GenerateReconGain(
     const IdLabeledFrameMap& id_to_labeled_frame,
     const IdLabeledFrameMap& id_to_labeled_decoded_frame,

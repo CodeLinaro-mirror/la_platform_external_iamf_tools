@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <list>
 #include <memory>
-#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -26,10 +25,10 @@
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
 #include "iamf/cli/parameters_manager.h"
 #include "iamf/cli/proto/audio_element.pb.h"
@@ -40,13 +39,15 @@
 #include "iamf/cli/proto_conversion/proto_to_obu/codec_config_generator.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/cli/user_metadata_builder/audio_element_metadata_builder.h"
+#include "iamf/cli/user_metadata_builder/codec_config_obu_metadata_builder.h"
 #include "iamf/cli/user_metadata_builder/iamf_input_layout.h"
 #include "iamf/common/utils/numeric_utils.h"
 #include "iamf/obu/audio_frame.h"
 #include "iamf/obu/codec_config.h"
+#include "iamf/obu/decoder_config/aac_decoder_config.h"
 #include "iamf/obu/decoder_config/opus_decoder_config.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definition_variant.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/text_format.h"
 
@@ -55,8 +56,19 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
+using ::testing::AllOf;
+using ::testing::DoubleEq;
+using ::testing::Each;
 using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
+using ::testing::Not;
 using ::testing::NotNull;
+using ::testing::Pointwise;
+using ::testing::SizeIs;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
+
+using absl::MakeConstSpan;
 
 constexpr DecodedUleb128 kCodecConfigId = 99;
 constexpr uint32_t kSampleRate = 48000;
@@ -92,6 +104,11 @@ MATCHER_P(NumSamplesToTrimAtStartIs, expected_samples_to_trim_at_start, "") {
          expected_samples_to_trim_at_start;
 }
 
+MATCHER_P(NumSamplesToTrimAtEndIs, expected_samples_to_trim_at_end, "") {
+  return arg.obu.header_.num_samples_to_trim_at_end ==
+         expected_samples_to_trim_at_end;
+}
+
 constexpr std::array<InternalSampleType, 0> kEmptyFrame = {};
 
 // TODO(b/301490667): Add more tests. Include tests with multiple substreams.
@@ -101,7 +118,7 @@ constexpr std::array<InternalSampleType, 0> kEmptyFrame = {};
 
 TEST(GetNumberOfSamplesToDelayAtStart, ReturnsZeroForLpcm) {
   iamf_tools_cli_proto::CodecConfig kUnusedCodecConfigMetadata = {};
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
 
@@ -113,13 +130,13 @@ TEST(GetNumberOfSamplesToDelayAtStart, ReturnsZeroForLpcm) {
 
 constexpr uint16_t kApplicationAudioPreSkip = 312;
 constexpr uint16_t kLowdelayPreskip = 120;
-void AddOpusCodecConfigWithIdAndPreSkip(
-    uint32_t codec_config_id, uint16_t pre_skip,
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus) {
+void AddOpusCodecConfigWithIdAndPreSkip(uint32_t codec_config_id,
+                                        uint16_t pre_skip,
+                                        CodecConfigsById& codec_config_obus) {
   // Initialize the Codec Config OBU.
   ASSERT_EQ(codec_config_obus.find(codec_config_id), codec_config_obus.end());
 
-  CodecConfigObu obu(
+  auto codec_config = CodecConfigObu::Create(
       ObuHeader(), codec_config_id,
       {.codec_id = CodecConfig::kCodecIdOpus,
        .num_samples_per_frame = 960,
@@ -127,8 +144,9 @@ void AddOpusCodecConfigWithIdAndPreSkip(
        .decoder_config = OpusDecoderConfig{.version_ = 1,
                                            .pre_skip_ = pre_skip,
                                            .input_sample_rate_ = kSampleRate}});
-  ASSERT_THAT(obu.Initialize(), IsOk());
-  codec_config_obus.emplace(codec_config_id, std::move(obu));
+  ASSERT_THAT(codec_config, IsOk());
+
+  codec_config_obus.emplace(codec_config_id, *std::move(codec_config));
 }
 
 TEST(GetNumberOfSamplesToDelayAtStart,
@@ -145,7 +163,7 @@ TEST(GetNumberOfSamplesToDelayAtStart,
         }
       )pb",
       &codec_config_metadata));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddOpusCodecConfigWithIdAndPreSkip(kCodecConfigId, kInvalidPreSkip,
                                      codec_config_obus);
 
@@ -167,7 +185,7 @@ TEST(GetNumberOfSamplesToDelayAtStart, ReturnsNonZeroForOpus) {
         }
       )pb",
       &codec_config_metadata));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddOpusCodecConfigWithIdAndPreSkip(kCodecConfigId, kApplicationAudioPreSkip,
                                      codec_config_obus);
 
@@ -203,7 +221,7 @@ TEST(GetNumberOfSamplesToDelayAtStart, ResultMayVaryWithEncoderMetadata) {
         }
       )pb",
       &application_restricted_lowdelay_metadata));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
+  CodecConfigsById codec_config_obus;
   AddOpusCodecConfigWithIdAndPreSkip(kApplicationAudioCodecConfigId,
                                      kApplicationAudioPreSkip,
                                      codec_config_obus);
@@ -238,8 +256,10 @@ TEST(GetNumberOfSamplesToDelayAtStart, ReturnsNonZeroForAac) {
         }
       )pb",
       &codec_config_metadata));
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  AddAacCodecConfigWithId(kCodecConfigId, codec_config_obus);
+  CodecConfigsById codec_config_obus;
+  AddAacCodecConfig(kCodecConfigId, kAacNumSamplesPerFrame,
+                    AudioSpecificConfig::SampleFrequencyIndex::k48000,
+                    codec_config_obus);
 
   const auto result = AudioFrameGenerator::GetNumberOfSamplesToDelayAtStart(
       codec_config_metadata, codec_config_obus.at(kCodecConfigId));
@@ -288,11 +308,10 @@ void InitializeAudioFrameGenerator(
     const iamf_tools_cli_proto::UserMetadata& user_metadata,
     const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>&
         param_definitions,
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements,
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements,
     std::unique_ptr<GlobalTimingModule>& global_timing_module,
-    std::optional<ParametersManager>& parameters_manager,
-    std::optional<AudioFrameGenerator>& audio_frame_generator,
+    std::unique_ptr<ParametersManager>& parameters_manager,
+    std::unique_ptr<AudioFrameGenerator>& audio_frame_generator,
     bool expected_initialize_is_ok = true) {
   // Initialize pre-requisite OBUs and the global timing module. This is all
   // derived from the `user_metadata`.
@@ -306,41 +325,41 @@ void InitializeAudioFrameGenerator(
       audio_element_generator.Generate(codec_config_obus, audio_elements),
       IsOk());
 
-  const auto demixing_module =
-      DemixingModule::CreateForReconstruction(audio_elements);
+  auto demixing_module = DemixingModule::CreateForReconstruction(
+      DemixingModule::CreateIdToReconstructionConfig(audio_elements));
   ASSERT_THAT(demixing_module, IsOk());
   global_timing_module =
       GlobalTimingModule::Create(audio_elements, param_definitions);
   ASSERT_THAT(global_timing_module, NotNull());
 
-  parameters_manager.emplace(audio_elements);
-  ASSERT_TRUE(parameters_manager.has_value());
-  ASSERT_THAT(parameters_manager->Initialize(), IsOk());
+  auto temp_parameters_manager = ParametersManager::Create(audio_elements);
+  ASSERT_THAT(temp_parameters_manager, IsOkAndHolds(NotNull()));
+  parameters_manager = *std::move(temp_parameters_manager);
 
   // Generate the audio frames.
-  audio_frame_generator.emplace(user_metadata.audio_frame_metadata(),
-                                user_metadata.codec_config_metadata(),
-                                audio_elements, *demixing_module,
-                                *parameters_manager, *global_timing_module);
-  ASSERT_TRUE(audio_frame_generator.has_value());
+  auto temp_audio_frame_generator = AudioFrameGenerator::Create(
+      user_metadata.audio_frame_metadata(),
+      user_metadata.codec_config_metadata(), audio_elements, *demixing_module,
+      *parameters_manager, *global_timing_module);
 
   // Initialize.
   if (expected_initialize_is_ok) {
-    EXPECT_THAT(audio_frame_generator->Initialize(), IsOk());
+    ASSERT_THAT(temp_audio_frame_generator, IsOk());
+    audio_frame_generator = std::move(*temp_audio_frame_generator);
   } else {
-    EXPECT_FALSE(audio_frame_generator->Initialize().ok());
+    EXPECT_THAT(temp_audio_frame_generator, Not(IsOk()));
   }
 }
 
 void ExpectAudioFrameGeneratorInitializeIsNotOk(
     const iamf_tools_cli_proto::UserMetadata& user_metadata) {
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
 
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
@@ -386,7 +405,13 @@ void FlushAudioFrameGeneratorExpectOk(
     std::list<AudioFrameWithData>& output_audio_frames) {
   while (audio_frame_generator.GeneratingFrames()) {
     std::list<AudioFrameWithData> temp_audio_frames;
-    EXPECT_THAT(audio_frame_generator.OutputFrames(temp_audio_frames), IsOk());
+    auto status = audio_frame_generator.OutputFrames(temp_audio_frames);
+    EXPECT_THAT(status, IsOk());
+
+    // Avoid infinite loops when outputting frames failed.
+    if (!status.ok()) {
+      break;
+    }
     output_audio_frames.splice(output_audio_frames.end(), temp_audio_frames);
   }
 }
@@ -394,16 +419,16 @@ void FlushAudioFrameGeneratorExpectOk(
 void GenerateAudioFrameWithEightSamplesExpectOk(
     const iamf_tools_cli_proto::UserMetadata& user_metadata,
     std::list<AudioFrameWithData>& output_audio_frames) {
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   // For simplicity this function does not use parameters. Pass in empty
   // containers.
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
   // For delayed initialization.
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   // Initialize, add samples, generate frames, and finalize.
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
@@ -430,8 +455,9 @@ void AddStereoAudioElementAndAudioFrameMetadata(
         wav_filename: ""
         samples_to_trim_at_end: 0
         samples_to_trim_at_start: 0
-        channel_ids: [ 0, 1 ]
-        channel_labels: [ "L2", "R2" ]
+        channel_metadatas:
+        [ { channel_id: 0 channel_label: CHANNEL_LABEL_L_2 }
+          , { channel_id: 1 channel_label: CHANNEL_LABEL_R_2 }]
       )pb",
       audio_frame_metadata));
   audio_frame_metadata->set_audio_element_id(audio_element_id);
@@ -524,12 +550,12 @@ TEST(AudioFrameGenerator, AddSamplesAfterFinalizeHasNoEffect) {
 
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
   // For delayed initialization.
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
@@ -568,26 +594,24 @@ TEST(AudioFrameGenerator, AddSamplesAfterFinalizeHasNoEffect) {
 TEST(AudioFrameGenerator, AddZeroSamplesBeforeFinalizeFails) {
   iamf_tools_cli_proto::UserMetadata user_metadata = {};
   ConfigureOneStereoSubstreamLittleEndian(user_metadata);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
 
   // Before `Finalize()` is called, adding zero samples is disallowed.
-  EXPECT_FALSE(
-      audio_frame_generator
-          ->AddSamples(kFirstAudioElementId, ChannelLabel::kL2, kEmptyFrame)
-          .ok());
-  EXPECT_FALSE(
-      audio_frame_generator
-          ->AddSamples(kFirstAudioElementId, ChannelLabel::kR2, kEmptyFrame)
-          .ok());
+  EXPECT_THAT(audio_frame_generator->AddSamples(kFirstAudioElementId,
+                                                ChannelLabel::kL2, kEmptyFrame),
+              Not(IsOk()));
+  EXPECT_THAT(audio_frame_generator->AddSamples(kFirstAudioElementId,
+                                                ChannelLabel::kR2, kEmptyFrame),
+              Not(IsOk()));
 
   // Now call `Finalize()`, after which calling `AddSamples()` with an empty
   // frame is allowed.
@@ -699,6 +723,152 @@ TEST(AudioFrameGenerator, AllAudioElementsHaveMatchingTrimmingInformation) {
   }
 }
 
+TEST(AudioFrameGenerator, AllAudioElementsHaveSameCodecDelay) {
+  // Configure two audio elements: one with LPCM (0 delay) and one with AAC
+  // (2048 delay). Typically, the frame size and sample rate still must agree.
+  iamf_tools_cli_proto::UserMetadata user_metadata;
+  ConfigureOneStereoSubstreamLittleEndian(user_metadata);
+  user_metadata.mutable_codec_config_metadata(0)
+      ->mutable_codec_config()
+      ->set_num_samples_per_frame(kAacNumSamplesPerFrame);
+  user_metadata.mutable_audio_frame_metadata(0)
+      ->set_samples_to_trim_at_start_includes_codec_delay(false);
+  user_metadata.mutable_audio_frame_metadata(0)
+      ->set_samples_to_trim_at_end_includes_padding(false);
+  // Add AAC codec config and associated audio element.
+  const DecodedUleb128 kSecondCodecConfigId = 100;
+  auto* aac_codec_config_metadata = user_metadata.add_codec_config_metadata();
+  ConfigureAacCodecConfigMetadata(*aac_codec_config_metadata);
+  aac_codec_config_metadata->set_codec_config_id(kSecondCodecConfigId);
+  AddStereoAudioElementAndAudioFrameMetadata(
+      user_metadata, kSecondAudioElementId, kSecondSubstreamId);
+  user_metadata.mutable_audio_element_metadata(1)->set_codec_config_id(
+      kSecondCodecConfigId);
+  user_metadata.mutable_audio_frame_metadata(1)
+      ->set_samples_to_trim_at_start_includes_codec_delay(false);
+  user_metadata.mutable_audio_frame_metadata(1)
+      ->set_samples_to_trim_at_end_includes_padding(false);
+  const absl::flat_hash_map<uint32_t, ParamDefinitionVariant> param_definitions;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  std::unique_ptr<GlobalTimingModule> global_timing_module;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
+  InitializeAudioFrameGenerator(
+      user_metadata, param_definitions, codec_config_obus, audio_elements,
+      global_timing_module, parameters_manager, audio_frame_generator);
+
+  // Encode the same eight samples for each channel.
+  const auto kEightSamples = MakeConstSpan(kFrame0R2EightSamples);
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kFirstAudioElementId, ChannelLabel::kL2, kEightSamples),
+              IsOk());
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kFirstAudioElementId, ChannelLabel::kR2, kEightSamples),
+              IsOk());
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kSecondAudioElementId, ChannelLabel::kL2, kEightSamples),
+              IsOk());
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kSecondAudioElementId, ChannelLabel::kR2, kEightSamples),
+              IsOk());
+  EXPECT_THAT(audio_frame_generator->Finalize(), IsOk());
+  EXPECT_FALSE(audio_frame_generator->TakingSamples());
+
+  // AAC has a delay of 2048 samples, with 1024 samples per frame. Only eight
+  // real samples were encoded. The first two frames are fully trimmed, the
+  // third frame is partially trimmed from the end.
+  std::list<AudioFrameWithData> first_temporal_unit;
+  EXPECT_THAT(audio_frame_generator->OutputFrames(first_temporal_unit), IsOk());
+  EXPECT_THAT(first_temporal_unit, Each(AllOf(NumSamplesToTrimAtStartIs(1024),
+                                              NumSamplesToTrimAtEndIs(0))));
+
+  std::list<AudioFrameWithData> second_temporal_unit;
+  EXPECT_THAT(audio_frame_generator->OutputFrames(second_temporal_unit),
+              IsOk());
+  EXPECT_THAT(second_temporal_unit, Each(AllOf(NumSamplesToTrimAtStartIs(1024),
+                                               NumSamplesToTrimAtEndIs(0))));
+
+  std::list<AudioFrameWithData> third_temporal_unit;
+  EXPECT_THAT(audio_frame_generator->OutputFrames(third_temporal_unit), IsOk());
+  EXPECT_THAT(third_temporal_unit, Each(AllOf(NumSamplesToTrimAtStartIs(0),
+                                              NumSamplesToTrimAtEndIs(1016))));
+
+  constexpr std::array<uint8_t, 8> kExpectedEncodedPcmSamples{
+      // First sample, first channel.
+      0xff, 0xff,
+      // First sample, second channel.
+      0xff, 0xff,
+      // Second sample, first channel.
+      0xfe, 0xff,
+      // Second sample, second channel.
+      0xfe, 0xff};
+  // Check the encoded samples are lined up correctly in the untrimmed region.
+  for (const auto& audio_frame : third_temporal_unit) {
+    ASSERT_TRUE(audio_frame.encoded_samples.has_value());
+    // The first eight samples of each channel are aligned with the original
+    // samples.
+    ASSERT_THAT(*audio_frame.encoded_samples,
+                AllOf(SizeIs(2), Each(SizeIs(kAacNumSamplesPerFrame))));
+    EXPECT_THAT(MakeConstSpan((*audio_frame.encoded_samples)[0])
+                    .first(kFrame0R2EightSamples.size()),
+                Pointwise(DoubleEq(), kFrame0R2EightSamples));
+    EXPECT_THAT(MakeConstSpan((*audio_frame.encoded_samples)[1])
+                    .first(kFrame0R2EightSamples.size()),
+                Pointwise(DoubleEq(), kFrame0R2EightSamples));
+    if (audio_frame.obu.GetSubstreamId() == kFirstSubstreamId) {
+      // Check the first few samples, in the encoded PCM, to make sure they are
+      // aligned.
+      EXPECT_THAT(MakeConstSpan(audio_frame.obu.audio_frame_).first(8),
+                  ElementsAreArray(kExpectedEncodedPcmSamples));
+    }
+  }
+  EXPECT_FALSE(audio_frame_generator->GeneratingFrames());
+}
+
+TEST(AudioFrameGenerator, OutputFramesWaitsForAllEncoders) {
+  iamf_tools_cli_proto::UserMetadata user_metadata;
+  ConfigureOneStereoSubstreamLittleEndian(user_metadata);
+  // Add a second audio element.
+  AddStereoAudioElementAndAudioFrameMetadata(
+      user_metadata, kSecondAudioElementId, kSecondSubstreamId);
+  const absl::flat_hash_map<uint32_t, ParamDefinitionVariant> param_definitions;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  std::unique_ptr<GlobalTimingModule> global_timing_module;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
+  InitializeAudioFrameGenerator(
+      user_metadata, param_definitions, codec_config_obus, audio_elements,
+      global_timing_module, parameters_manager, audio_frame_generator);
+  // Add samples for the first audio element.
+  const auto kEightSamples = MakeConstSpan(kFrame0R2EightSamples);
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kFirstAudioElementId, ChannelLabel::kL2, kEightSamples),
+              IsOk());
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kFirstAudioElementId, ChannelLabel::kR2, kEightSamples),
+              IsOk());
+  // The second audio element has no samples, its encoder should not have
+  // any frames available. `OutputFrames` should not output anything.
+  std::list<AudioFrameWithData> audio_frames;
+  EXPECT_THAT(audio_frame_generator->OutputFrames(audio_frames), IsOk());
+  EXPECT_TRUE(audio_frames.empty());
+  // Add samples to the second audio element.
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kSecondAudioElementId, ChannelLabel::kL2, kEightSamples),
+              IsOk());
+  EXPECT_THAT(audio_frame_generator->AddSamples(
+                  kSecondAudioElementId, ChannelLabel::kR2, kEightSamples),
+              IsOk());
+
+  // Now both encoders should have frames available, `OutputFrames` should
+  // return two frames.
+  EXPECT_THAT(audio_frame_generator->OutputFrames(audio_frames), IsOk());
+
+  EXPECT_EQ(audio_frames.size(), 2);
+}
+
 TEST(AudioFrameGenerator,
      ErrorAudioElementsMustHaveSameTrimmingInformationAtEnd) {
   iamf_tools_cli_proto::UserMetadata user_metadata = {};
@@ -774,8 +944,7 @@ TEST(AudioFrameGenerator, NumSamplesToTrimAtEndWithPaddedFrames) {
   std::list<AudioFrameWithData> expected_audio_frames = {};
   expected_audio_frames.push_back(
       {.obu = AudioFrameObu(
-           {.obu_trimming_status_flag = true, .num_samples_to_trim_at_end = 2},
-           0,
+           {.type_specific_flag = true, .num_samples_to_trim_at_end = 2}, 0,
            {1, 0, 255, 255, 2, 0, 254, 255, 3, 0, 253, 255, 4, 0, 252, 255, 5,
             0, 251, 255, 6, 0, 250, 255, 7, 0, 249, 255, 8, 0, 248, 255,
             // First tick (per channel) of padded samples.
@@ -848,13 +1017,13 @@ TEST(AudioFrameGenerator, InvalidIfTooFewSamplesToTrimAtEnd) {
       ->set_num_samples_per_frame(10);
   // Normally two samples would be required.
   user_metadata.mutable_audio_frame_metadata(0)->set_samples_to_trim_at_end(1);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
@@ -866,10 +1035,10 @@ TEST(AudioFrameGenerator, InvalidIfTooFewSamplesToTrimAtEnd) {
   // Once all channels are added, frame creation will trigger. The user's
   // request for one sample trimmed at the end will be rejected because two
   // samples were required.
-  EXPECT_FALSE(audio_frame_generator
-                   ->AddSamples(kFirstAudioElementId, ChannelLabel::kR2,
-                                kFrame0L2EightSamples)
-                   .ok());
+  EXPECT_THAT(
+      audio_frame_generator->AddSamples(kFirstAudioElementId, ChannelLabel::kR2,
+                                        kFrame0L2EightSamples),
+      Not(IsOk()));
 }
 
 TEST(AudioFrameGenerator, UserMayRequestAdditionalSamplesToTrimAtEnd) {
@@ -895,13 +1064,13 @@ TEST(AudioFrameGenerator, ValidWhenAFullFrameAtEndIsRequestedToBeTrimmed) {
       ->mutable_codec_config()
       ->set_num_samples_per_frame(4);
   user_metadata.mutable_audio_frame_metadata(0)->set_samples_to_trim_at_end(4);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
@@ -923,13 +1092,13 @@ TEST(AudioFrameGenerator,
   const uint32_t kTooManySamplesToTrimAtEnd = 9;
   user_metadata.mutable_audio_frame_metadata(0)->set_samples_to_trim_at_end(
       kTooManySamplesToTrimAtEnd);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
 
   constexpr bool kExpectInitializeIsOk = false;
   InitializeAudioFrameGenerator(user_metadata, param_definitions,
@@ -953,13 +1122,13 @@ TEST(AudioFrameGenerator,
   // for the automatic padding, this would result in trimming two frames from
   // the end.
   user_metadata.mutable_audio_frame_metadata(0)->set_samples_to_trim_at_end(4);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
@@ -974,7 +1143,8 @@ TEST(AudioFrameGenerator,
 
   // Preparing the final frame reveals the automatic padding and plus the user's
   // request would result in more than one frame being trimmed from the end.
-  EXPECT_FALSE(audio_frame_generator->OutputFrames(unused_audio_frames).ok());
+  EXPECT_THAT(audio_frame_generator->OutputFrames(unused_audio_frames),
+              Not(IsOk()));
 }
 
 TEST(AudioFrameGenerator, ValidWhenAFullFrameAtStartIsRequestedToBeTrimmed) {
@@ -994,7 +1164,7 @@ TEST(AudioFrameGenerator, ValidWhenAFullFrameAtStartIsRequestedToBeTrimmed) {
   ASSERT_FALSE(audio_frames.empty());
 
   EXPECT_EQ(audio_frames.front().obu.header_.num_samples_to_trim_at_start, 4);
-  EXPECT_TRUE(audio_frames.front().obu.header_.obu_trimming_status_flag);
+  EXPECT_TRUE(audio_frames.front().obu.header_.type_specific_flag);
 }
 
 TEST(AudioFrameGenerator, EncodingSucceedsWithFullFramesTrimmedAtStart) {
@@ -1107,13 +1277,13 @@ TEST(AudioFrameGenerator, InitFailsWithTooFewSamplesToTrimAtStart) {
 
 TEST(AudioFrameGenerator, NoAudioFrames) {
   const iamf_tools_cli_proto::UserMetadata& user_metadata = {};
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
@@ -1127,16 +1297,87 @@ TEST(AudioFrameGenerator, NoAudioFrames) {
   EXPECT_TRUE(audio_frames.empty());
 }
 
+TEST(GetEncoderDelay, ReturnsZeroForLpcm) {
+  iamf_tools_cli_proto::UserMetadata user_metadata;
+  ConfigureOneStereoSubstreamLittleEndian(user_metadata);
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
+      kNoParamDefinitions;
+  std::unique_ptr<GlobalTimingModule> global_timing_module;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
+  InitializeAudioFrameGenerator(
+      user_metadata, kNoParamDefinitions, codec_config_obus, audio_elements,
+      global_timing_module, parameters_manager, audio_frame_generator);
+
+  EXPECT_EQ(audio_frame_generator->GetEncoderDelay(), 0);
+}
+
+TEST(GetEncoderDelay, ReturnsNonZeroDelayForOpus) {
+  iamf_tools_cli_proto::UserMetadata user_metadata = {};
+  *user_metadata.add_codec_config_metadata() =
+      CodecConfigObuMetadataBuilder::GetOpusCodecConfigObuMetadata(
+          kCodecConfigId, /*num_samples_per_frame=*/960);
+  AddStereoAudioElementAndAudioFrameMetadata(
+      user_metadata, kFirstAudioElementId, kFirstSubstreamId);
+  user_metadata.mutable_audio_frame_metadata(0)
+      ->set_samples_to_trim_at_start_includes_codec_delay(false);
+
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
+      kNoParamDefinitions;
+  std::unique_ptr<GlobalTimingModule> global_timing_module;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
+  InitializeAudioFrameGenerator(
+      user_metadata, kNoParamDefinitions, codec_config_obus, audio_elements,
+      global_timing_module, parameters_manager, audio_frame_generator);
+
+  EXPECT_NE(audio_frame_generator->GetEncoderDelay(), 0);
+}
+
+TEST(GetEncoderDelay, ReturnsMaxDelayAmongMultipleAudioElements) {
+  iamf_tools_cli_proto::UserMetadata user_metadata;
+  ConfigureOneStereoSubstreamLittleEndian(user_metadata);
+  user_metadata.mutable_audio_frame_metadata(0)
+      ->set_samples_to_trim_at_start_includes_codec_delay(false);
+  constexpr uint32_t kSecondCodecConfigId = 100;
+  *user_metadata.add_codec_config_metadata() =
+      CodecConfigObuMetadataBuilder::GetOpusCodecConfigObuMetadata(
+          kSecondCodecConfigId, /*num_samples_per_frame=*/960);
+  AddStereoAudioElementAndAudioFrameMetadata(
+      user_metadata, kSecondAudioElementId, kSecondSubstreamId);
+  user_metadata.mutable_audio_element_metadata(1)->set_codec_config_id(
+      kSecondCodecConfigId);
+  user_metadata.mutable_audio_frame_metadata(1)
+      ->set_samples_to_trim_at_start_includes_codec_delay(false);
+
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
+      kNoParamDefinitions;
+  std::unique_ptr<GlobalTimingModule> global_timing_module;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
+  InitializeAudioFrameGenerator(
+      user_metadata, kNoParamDefinitions, codec_config_obus, audio_elements,
+      global_timing_module, parameters_manager, audio_frame_generator);
+
+  EXPECT_NE(audio_frame_generator->GetEncoderDelay(), 0);
+}
+
 TEST(AudioFrameGenerator, MultipleCallsToAddSamplesSucceed) {
   iamf_tools_cli_proto::UserMetadata user_metadata = {};
   ConfigureOneStereoSubstreamLittleEndian(user_metadata);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
@@ -1161,22 +1402,20 @@ TEST(AudioFrameGenerator, ManyFramesThreaded) {
   constexpr int kNumFrames = 1000;
   iamf_tools_cli_proto::UserMetadata user_metadata = {};
   ConfigureOneStereoSubstreamLittleEndian(user_metadata);
-  absl::flat_hash_map<uint32_t, CodecConfigObu> codec_config_obus = {};
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements = {};
+  CodecConfigsById codec_config_obus = {};
+  AudioElementsById audio_elements = {};
   const absl::flat_hash_map<uint32_t, ParamDefinitionVariant>
       param_definitions = {};
   std::unique_ptr<GlobalTimingModule> global_timing_module;
-  std::optional<ParametersManager> parameters_manager;
-  std::optional<AudioFrameGenerator> audio_frame_generator;
+  std::unique_ptr<ParametersManager> parameters_manager;
+  std::unique_ptr<AudioFrameGenerator> audio_frame_generator;
   InitializeAudioFrameGenerator(
       user_metadata, param_definitions, codec_config_obus, audio_elements,
       global_timing_module, parameters_manager, audio_frame_generator);
   // Vector backing the samples passed to `audio_frame_generator`.
   const int kFrameSize = 8;
   std::vector<std::vector<InternalSampleType>> all_samples(kNumFrames);
-  std::vector<std::vector<int32_t>> expected_samples(kNumFrames);
   for (int32_t i = 0; i < kNumFrames; ++i) {
-    expected_samples[i].resize(kFrameSize, i);
     all_samples[i].resize(
         kFrameSize, Int32ToNormalizedFloatingPoint<InternalSampleType>(i));
   }
@@ -1214,13 +1453,13 @@ TEST(AudioFrameGenerator, ManyFramesThreaded) {
     constexpr int kFirstSample = 0;
     constexpr int kLeftChannel = 0;
     constexpr int kRightChannel = 1;
-    const int32_t expected_sample = expected_samples[index][kFirstSample];
+    const auto expected_sample = all_samples[index][kFirstSample];
     // The timestamp should count up by the number of samples in each frame.
     EXPECT_EQ(audio_frame.start_timestamp, kFrameSize * index);
-    ASSERT_TRUE(audio_frame.pcm_samples.has_value());
-    EXPECT_EQ((*audio_frame.pcm_samples)[kFirstSample][kLeftChannel],
+    ASSERT_TRUE(audio_frame.encoded_samples.has_value());
+    EXPECT_EQ((*audio_frame.encoded_samples)[kFirstSample][kLeftChannel],
               expected_sample);
-    EXPECT_EQ((*audio_frame.pcm_samples)[kFirstSample][kRightChannel],
+    EXPECT_EQ((*audio_frame.encoded_samples)[kFirstSample][kRightChannel],
               expected_sample);
     index++;
   }

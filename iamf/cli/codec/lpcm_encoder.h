@@ -21,13 +21,20 @@
 #include "iamf/cli/codec/encoder_base.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/decoder_config/lpcm_decoder_config.h"
+#include "iamf/obu/substream_channel_count.h"
 
 namespace iamf_tools {
 
 class LpcmEncoder : public EncoderBase {
  public:
-  LpcmEncoder(const CodecConfigObu& codec_config, int num_channels)
-      : EncoderBase(codec_config, num_channels),
+  /*!\brief Constructor.
+   *
+   * \param codec_config Codec config for LPCM.
+   * \param channel_count Number of channels in the substream.
+   */
+  LpcmEncoder(const CodecConfigObu& codec_config,
+              SubstreamChannelCount channel_count)
+      : EncoderBase(codec_config, channel_count),
         decoder_config_(std::get<LpcmDecoderConfig>(
             codec_config.GetCodecConfig().decoder_config)) {}
 
@@ -42,7 +49,6 @@ class LpcmEncoder : public EncoderBase {
 
   /*!\brief Encodes an audio frame.
    *
-   * \param input_bit_depth Ignored.
    * \param samples Samples arranged in (channel, time) axes. The samples are
    *        left-justified and stored in the upper `input_bit_depth` bits.
    *
@@ -52,7 +58,7 @@ class LpcmEncoder : public EncoderBase {
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   absl::Status EncodeAudioFrame(
-      int /*input_bit_depth*/, const std::vector<std::vector<int32_t>>& samples,
+      const std::vector<std::vector<int32_t>>& samples,
       std::unique_ptr<AudioFrameWithData> partial_audio_frame_with_data)
       override;
 

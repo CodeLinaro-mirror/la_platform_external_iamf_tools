@@ -14,10 +14,10 @@
 #include <cstddef>
 #include <vector>
 
-#include "absl/log/check.h"
-#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
+#include "iamf/cli/channel_label.h"
 #include "iamf/cli/demixing_module.h"
 #include "iamf/cli/renderer/renderer_utils.h"
 #include "iamf/common/utils/macros.h"
@@ -25,39 +25,47 @@
 
 namespace iamf_tools {
 
+AudioElementRendererBase::AudioElementRendererBase(
+    absl::Span<const ChannelLabel::Label> ordered_labels,
+    const size_t num_samples_per_frame, const size_t num_output_channels)
+    : ordered_labels_(ordered_labels.begin(), ordered_labels.end()),
+      num_samples_per_frame_(num_samples_per_frame),
+      num_output_channels_(num_output_channels),
+      samples_to_render_(ordered_labels_.size()),
+      rendered_samples_(num_output_channels),
+      kEmptyChannel(num_samples_per_frame_, 0.0) {}
+
 AudioElementRendererBase::~AudioElementRendererBase() {}
 
 absl::StatusOr<size_t> AudioElementRendererBase::RenderLabeledFrame(
     const LabeledFrame& labeled_frame) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
 
   size_t num_valid_samples = 0;
-  RETURN_IF_NOT_OK(iamf_tools::renderer_utils::ArrangeSamplesToRender(
-      labeled_frame, ordered_labels_, kEmptyChannel, samples_to_render_,
-      num_valid_samples));
+  RETURN_IF_NOT_OK(iamf_tools::ArrangeSamplesToRender(
+      labeled_frame, ordered_labels_, kEmptyChannel, trimming_settings_,
+      samples_to_render_, num_valid_samples));
 
   // Render samples in concrete subclasses.
   current_labeled_frame_ = &labeled_frame;
-
-  std::vector<InternalSampleType> rendered_samples(
-      num_output_channels_ * num_valid_samples, 0);
-  RETURN_IF_NOT_OK(
-      RenderSamples(absl::MakeConstSpan(samples_to_render_), rendered_samples));
-
-  // Copy rendered samples to the output.
-  rendered_samples_.insert(rendered_samples_.end(), rendered_samples.begin(),
-                           rendered_samples.end());
+  RETURN_IF_NOT_OK(RenderSamples(absl::MakeConstSpan(samples_to_render_)));
 
   return num_valid_samples;
 }
 
-absl::Status AudioElementRendererBase::Flush(
-    std::vector<InternalSampleType>& rendered_samples) {
-  absl::MutexLock lock(&mutex_);
-  rendered_samples.insert(rendered_samples.end(), rendered_samples_.begin(),
-                          rendered_samples_.end());
-  rendered_samples_.clear();
-  return absl::OkStatus();
+void AudioElementRendererBase::Flush(
+    std::vector<std::vector<InternalSampleType>>& rendered_samples) {
+  absl::MutexLock lock(mutex_);
+
+  // Append samples in each channel of `rendered_samples_` to the corresponding
+  // channel of the output `rendered_samples`.
+  rendered_samples.resize(rendered_samples_.size());
+  for (size_t c = 0; c < rendered_samples_.size(); c++) {
+    rendered_samples[c].insert(rendered_samples[c].end(),
+                               rendered_samples_[c].begin(),
+                               rendered_samples_[c].end());
+    rendered_samples_[c].clear();
+  }
 }
 
 }  // namespace iamf_tools

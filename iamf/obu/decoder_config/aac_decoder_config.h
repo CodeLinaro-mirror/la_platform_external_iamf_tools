@@ -12,7 +12,9 @@
 #ifndef OBU_DECODER_CONFIG_AAC_DECODER_CONFIG_H_
 #define OBU_DECODER_CONFIG_AAC_DECODER_CONFIG_H_
 
+#include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -44,7 +46,7 @@ class AudioSpecificConfig {
     k7350 = 12,
     kReservedA = 13,
     kReservedB = 14,
-    kEscapeValue = 15
+    // IAMF forbids the use of the escape value (15).
   };
 
   static constexpr uint8_t kAudioObjectType = 2;
@@ -73,9 +75,8 @@ class AudioSpecificConfig {
 
   uint8_t audio_object_type_ = kAudioObjectType;  // 5 bits.
   SampleFrequencyIndex sample_frequency_index_;   // 4 bits.
-  // if(sample_frequency_index == kSampleFrequencyIndexEscapeValue) {
-  uint32_t sampling_frequency_ = 0;  // 24 bits.
-  // }
+  // IAMF forbids the use of the escape value (15) for
+  // `sample_frequency_index_`.
   uint8_t channel_configuration_ = kChannelConfiguration;  // 4 bits.
 
   // The ISO spec allows several different types of configs to follow depending
@@ -109,6 +110,24 @@ class AacDecoderConfig {
   static constexpr uint8_t kStreamType = 0x05;
   static constexpr bool kUpstream = false;
   static constexpr bool kReserved = true;
+  static constexpr auto kSampleFrequencyIndexAndSampleFrequency = []() {
+    using enum AudioSpecificConfig::SampleFrequencyIndex;
+    return std::to_array<
+        std::pair<AudioSpecificConfig::SampleFrequencyIndex, uint32_t>>(
+        {{k96000, 96000},
+         {k88200, 88200},
+         {k64000, 64000},
+         {k48000, 48000},
+         {k44100, 44100},
+         {k32000, 32000},
+         {k24000, 24000},
+         {k22050, 22050},
+         {k16000, 16000},
+         {k12000, 12000},
+         {k11025, 11025},
+         {k8000, 8000},
+         {k7350, 7350}});
+  }();
 
   friend bool operator==(const AacDecoderConfig& lhs,
                          const AacDecoderConfig& rhs) = default;

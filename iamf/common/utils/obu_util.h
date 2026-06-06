@@ -16,8 +16,6 @@
 #include <cstdint>
 
 #include "absl/functional/any_invocable.h"
-#include "absl/log/check.h"
-#include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
@@ -56,7 +54,7 @@ absl::StatusOr<T> GetParameterSubblockDuration(
         subblock_duration_getter_from_parameter_block,
     absl::AnyInvocable<absl::StatusOr<T>(int)>
         subblock_duration_getter_from_parameter_definition) {
-  if (subblock_index > num_subblocks) {
+  if (static_cast<T>(subblock_index) > num_subblocks) {
     return absl::InvalidArgumentError("subblock_index > num_subblocks");
   }
 
@@ -71,7 +69,7 @@ absl::StatusOr<T> GetParameterSubblockDuration(
   }
 
   // Otherwise the duration is implicit.
-  if (subblock_index == num_subblocks - 1 &&
+  if (static_cast<T>(subblock_index) == num_subblocks - 1 &&
       num_subblocks * constant_subblock_duration > total_duration) {
     // Sometimes the last subblock duration is shorter. The spec describes how
     // to calculate the special case: "If NS x CSD > D, the actual duration of

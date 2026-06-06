@@ -71,11 +71,8 @@ audio_element_metadata {
   audio_element_type: AUDIO_ELEMENT_CHANNEL_BASED
   reserved: 0
   codec_config_id: 200
-  num_substreams: 1
   audio_substream_ids: [0]
-  num_parameters: 0
   scalable_channel_layout_config {
-    num_layers: 1
     reserved: 0
     channel_audio_layer_configs: [
       {
@@ -92,12 +89,9 @@ audio_element_metadata {
 
 mix_presentation_metadata {
   mix_presentation_id: 42
-  count_label: 1
   annotations_language: ["en-us"]
   localized_presentation_annotations: ["test_mix_pres"]
-  num_sub_mixes: 1
   sub_mixes {
-    num_audio_elements: 1
     audio_elements {
       audio_element_id: 300
       localized_element_annotations: ["test_sub_mix_0_audio_element_0"]
@@ -125,7 +119,6 @@ mix_presentation_metadata {
       }
       default_mix_gain: 0
     }
-    num_layouts: 1
     layouts {
       loudness_layout {
         layout_type: LAYOUT_TYPE_LOUDSPEAKERS_SS_CONVENTION
@@ -159,7 +152,6 @@ parameter_block_metadata {
   start_timestamp: 0
   duration: 1024
   constant_subblock_duration: 0
-  num_subblocks: 3
   subblocks: [
     {
       subblock_duration: 600
@@ -202,7 +194,6 @@ parameter_block_metadata {
   start_timestamp: 1024
   duration: 1024
   constant_subblock_duration: 1024
-  # num_subblocks: 1
   subblocks: [
     {
       # subblock_duration: 1024
@@ -223,7 +214,6 @@ parameter_block_metadata {
   start_timestamp: 2048
   duration: 1024
   constant_subblock_duration: 1024
-  # num_subblocks: 1
   subblocks: [
     {
       # subblock_duration: 1024
@@ -245,7 +235,6 @@ parameter_block_metadata {
   start_timestamp: 3072
   duration: 1024
   constant_subblock_duration: 928
-  # num_subblocks: 2
   subblocks: [
     {
       # subblock_duration: 928
@@ -277,7 +266,6 @@ parameter_block_metadata {
   start_timestamp: 4096
   duration: 1024
   constant_subblock_duration: 1024
-  # num_subblocks: 1
   subblocks: [
     {
       # subblock_duration: 1024
@@ -299,7 +287,6 @@ parameter_block_metadata {
   start_timestamp: 5120
   duration: 1024
   constant_subblock_duration: 1024
-  # num_subblocks: 1
   subblocks: [
     {
       # subblock_duration: 1024
@@ -321,7 +308,6 @@ parameter_block_metadata {
   start_timestamp: 6144
   duration: 1024
   constant_subblock_duration: 1024
-  # num_subblocks: 1
   subblocks: [
     {
       # subblock_duration: 1024
@@ -343,7 +329,6 @@ parameter_block_metadata {
   start_timestamp: 7168
   duration: 1024
   constant_subblock_duration: 1024
-  # num_subblocks: 1
   subblocks: [
     {
       # subblock_duration: 1024

@@ -12,15 +12,15 @@ third_party {
   license_type: BY_EXCEPTION_ONLY
   license_note: "Alliance for Open Media Patent License and BSD 3-Clause Clear License as described in iamf_tools/LICENSE and iamf_tools/PATENTS and in the headers for all code files in iamf_tools/iamf/, such as iamf_tools/iamf/common/read_bit_buffer.h."
   last_upgrade_date {
-    year: 2025
+    year: 2026
     month: 5
-    day: 22
+    day: 18
   }
   homepage: "https://aomediacodec.github.io/iamf/"
   identifier {
     type: "Git"
     value: "https://github.com/AOMediaCodec/iamf-tools"
-    version: "3b42c3ebf8cb7be92ffb136832227725aa198db9"
+    version: "4d110e1ee6f5d3239ebfaf5bda287e9ac14a3d98"
     primary_source: true
   }
 }

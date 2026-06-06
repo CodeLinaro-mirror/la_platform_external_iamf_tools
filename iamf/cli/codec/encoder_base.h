@@ -23,6 +23,7 @@
 #include "absl/synchronization/mutex.h"
 #include "iamf/cli/audio_frame_with_data.h"
 #include "iamf/obu/codec_config.h"
+#include "iamf/obu/substream_channel_count.h"
 
 namespace iamf_tools {
 
@@ -44,14 +45,15 @@ class EncoderBase {
    *   will fail.
    *
    * \param codec_config Codec Config OBU for the encoder.
-   * \num_channels Number of channels for the encoder.
+   * \param channel_count Number of substream channels for the encoder.
    */
-  EncoderBase(const CodecConfigObu& codec_config, int num_channels)
+  EncoderBase(const CodecConfigObu& codec_config,
+              SubstreamChannelCount channel_count)
       : num_samples_per_frame_(codec_config.GetNumSamplesPerFrame()),
         input_sample_rate_(codec_config.GetInputSampleRate()),
         output_sample_rate_(codec_config.GetOutputSampleRate()),
         input_pcm_bit_depth_(codec_config.GetBitDepthToMeasureLoudness()),
-        num_channels_(num_channels) {}
+        channel_count_(channel_count) {}
 
   /*!\brief Destructor. */
   virtual ~EncoderBase() = 0;
@@ -66,9 +68,8 @@ class EncoderBase {
 
   /*!\brief Encodes an audio frame.
    *
-   * \param input_bit_depth Bit-depth of the input data.
    * \param samples Samples arranged in (channel, time) axes. The samples are
-   *        left-justified and stored in the upper `input_bit_depth` bits.
+   *        left-justified and stored in the upper `input_pcm_bit_depth_` bits.
    * \param partial_audio_frame_with_data Unique pointer to take ownership of.
    *        The underlying `audio_frame_` is modified. All other fields are
    *        blindly passed along.
@@ -76,7 +77,7 @@ class EncoderBase {
    *         the frame was finished. A specific status on failure.
    */
   virtual absl::Status EncodeAudioFrame(
-      int input_bit_depth, const std::vector<std::vector<int32_t>>& samples,
+      const std::vector<std::vector<int32_t>>& samples,
       std::unique_ptr<AudioFrameWithData> partial_audio_frame_with_data) = 0;
 
   /*!\brief Gets whether there are frames available.
@@ -86,7 +87,7 @@ class EncoderBase {
    * \return True if there is any finished audio frame.
    */
   bool FramesAvailable() const {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     return !finalized_audio_frames_.empty();
   }
 
@@ -96,7 +97,7 @@ class EncoderBase {
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   absl::Status Pop(std::list<AudioFrameWithData>& audio_frames) {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     if (!finalized_audio_frames_.empty()) {
       audio_frames.splice(audio_frames.end(), finalized_audio_frames_,
                           finalized_audio_frames_.begin());
@@ -112,7 +113,7 @@ class EncoderBase {
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   virtual absl::Status Finalize() {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     finished_ = true;
     return absl::OkStatus();
   }
@@ -122,7 +123,7 @@ class EncoderBase {
    * \return True if the encoder has been closed.
    */
   bool Finished() const {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     return finished_ && finalized_audio_frames_.empty();
   }
 
@@ -142,7 +143,7 @@ class EncoderBase {
   const uint32_t input_sample_rate_;
   const uint32_t output_sample_rate_;
   const uint8_t input_pcm_bit_depth_;
-  const int num_channels_;
+  const SubstreamChannelCount channel_count_;
 
  protected:
   /*!\brief Initializes the child class.

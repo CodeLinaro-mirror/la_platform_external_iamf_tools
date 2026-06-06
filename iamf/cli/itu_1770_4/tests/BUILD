@@ -1,3 +1,5 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 # keep-sorted start block=yes prefix_order=cc_test newline_separated=yes
 cc_test(
     name = "loudness_calculator_factory_itu_1770_4_test",
@@ -9,7 +11,7 @@ cc_test(
         "//iamf/cli/proto:temporal_delimiter_cc_proto",
         "//iamf/cli/proto:user_metadata_cc_proto",
         "//iamf/obu:mix_presentation",
-        "@com_google_googletest//:gtest_main",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -20,8 +22,24 @@ cc_test(
         "//iamf/cli/itu_1770_4:loudness_calculator_itu_1770_4",
         "//iamf/cli/tests:cli_test_utils",
         "//iamf/obu:mix_presentation",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_googletest//:gtest_main",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "loudness_calculator_itu_1770_benchmark",
+    srcs = ["loudness_calculator_itu_1770_benchmark.cc"],
+    deps = [
+        "//iamf/cli/itu_1770_4:loudness_calculator_itu_1770_4",
+        "//iamf/cli/tests:cli_test_utils",
+        "//iamf/obu:mix_presentation",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/types:span",
+        "@google_benchmark//:benchmark_main",
     ],
 )
 

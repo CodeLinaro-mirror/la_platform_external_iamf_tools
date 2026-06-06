@@ -19,6 +19,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/proto/obu_header.pb.h"
+#include "iamf/cli/proto/param_definitions.pb.h"
 #include "iamf/cli/proto/parameter_data.pb.h"
 #include "iamf/common/leb_generator.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
@@ -29,6 +30,51 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::FloatNear;
+using ::testing::Not;
+
+TEST(GetQ7_8FromProto, Q7_8) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_q7_dot8(256);
+  auto converted = ProtoToQFormatOrFloatingPoint(q_format_or_floating_point);
+
+  ASSERT_THAT(converted, IsOk());
+  EXPECT_EQ(converted->GetQ7_8(), 256);
+}
+
+TEST(GetQ7_8FromProto, Float) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_floating_point(1.5);
+  auto converted = ProtoToQFormatOrFloatingPoint(q_format_or_floating_point);
+
+  ASSERT_THAT(converted, IsOk());
+  EXPECT_THAT(converted->GetFloatingPoint(), FloatNear(1.5, 1e-6));
+}
+
+TEST(GetQ7_8FromProto, NeitherSetDefaultsToZero) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+
+  auto converted = ProtoToQFormatOrFloatingPoint(q_format_or_floating_point);
+
+  ASSERT_THAT(converted, IsOk());
+  EXPECT_EQ(converted->GetQ7_8(), 0);
+}
+
+TEST(GetQ7_8FromProto, Q7_8OutOfRangeReturnsError) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_q7_dot8(65536);
+
+  EXPECT_THAT(ProtoToQFormatOrFloatingPoint(q_format_or_floating_point),
+              Not(IsOk()));
+}
+
+TEST(GetQ7_8FromProto, FloatOutOfRangeReturnsError) {
+  iamf_tools_cli_proto::QFormatOrFloatingPoint q_format_or_floating_point;
+  q_format_or_floating_point.set_floating_point(1000.0);
+
+  EXPECT_THAT(ProtoToQFormatOrFloatingPoint(q_format_or_floating_point),
+              Not(IsOk()));
+}
 
 TEST(CopyDemixingInfoParameterData, Basic) {
   iamf_tools_cli_proto::DemixingInfoParameterData
@@ -65,8 +111,8 @@ TEST(GetHeaderFromMetadata, Default) {
   // `ObuHeader` is initialized with reasonable default values for typical use
   // cases.
   EXPECT_EQ(header_.obu_redundant_copy, false);
-  EXPECT_EQ(header_.obu_trimming_status_flag, false);
-  EXPECT_EQ(header_.obu_extension_flag, false);
+  EXPECT_EQ(header_.type_specific_flag, false);
+  EXPECT_EQ(header_.GetExtensionHeaderFlag(), false);
 }
 
 TEST(GetHeaderFromMetadata, MostValuesModified) {
@@ -78,18 +124,17 @@ TEST(GetHeaderFromMetadata, MostValuesModified) {
         obu_extension_flag: true
         num_samples_to_trim_at_end: 1
         num_samples_to_trim_at_start: 2
-        extension_header_size: 5
         extension_header_bytes: "extra"
       )pb",
       &obu_header_metadata));
   ObuHeader header_ = GetHeaderFromMetadata(obu_header_metadata);
 
   EXPECT_EQ(header_.obu_redundant_copy, true);
-  EXPECT_EQ(header_.obu_trimming_status_flag, true);
-  EXPECT_EQ(header_.obu_extension_flag, true);
+  EXPECT_EQ(header_.type_specific_flag, true);
+  EXPECT_EQ(header_.GetExtensionHeaderFlag(), true);
   EXPECT_EQ(header_.num_samples_to_trim_at_end, 1);
   EXPECT_EQ(header_.num_samples_to_trim_at_start, 2);
-  EXPECT_EQ(header_.extension_header_size, 5);
+  EXPECT_EQ(header_.GetExtensionHeaderSize(), 5);
   EXPECT_EQ(header_.extension_header_bytes,
             (std::vector<uint8_t>{'e', 'x', 't', 'r', 'a'}));
 }

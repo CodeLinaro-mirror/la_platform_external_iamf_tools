@@ -20,21 +20,21 @@
 #include <utility>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/status_matchers.h"
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/audio_frame_with_data.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/obu/arbitrary_obu.h"
 #include "iamf/obu/audio_frame.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/mix_gain_parameter_data.h"
 #include "iamf/obu/obu_header.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/types.h"
 
@@ -43,6 +43,9 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::testing::Not;
+using ::testing::NotNull;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
 
 constexpr DecodedUleb128 kCodecConfigId = 1;
 constexpr uint32_t kNumSamplesPerFrame = 8;
@@ -57,6 +60,9 @@ constexpr InternalTimestamp kFirstAudioFrameStartTimestamp = 0;
 constexpr InternalTimestamp kFirstAudioFrameEndTimestamp = 8;
 constexpr DecodedUleb128 kFirstParameterId = 998;
 constexpr std::nullopt_t kOriginalSamplesAreIrrelevant = std::nullopt;
+constexpr std::nullopt_t kNoInsertionTick = std::nullopt;
+constexpr bool kInvalidatesBitstream = true;
+constexpr bool kDoesNotInvalidateBitstream = false;
 
 constexpr absl::Span<ParameterBlockWithData> kNoParameterBlocks = {};
 constexpr absl::Span<AudioFrameWithData> kNoAudioFrames = {};
@@ -66,8 +72,7 @@ constexpr absl::Span<const ParameterBlockWithData*> kNoParameterBlockPtrs = {};
 constexpr absl::Span<const ArbitraryObu*> kNoArbitraryObuPtrs = {};
 
 void InitializePrerequisiteObusForOneSubstream(
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements) {
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements) {
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
@@ -78,7 +83,7 @@ void InitializePrerequisiteObusForOneSubstream(
 void AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
     uint32_t audio_element_id, uint32_t substream_id,
     InternalTimestamp start_timestamp, InternalTimestamp end_timestamp,
-    const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
+    const AudioElementsById& audio_elements,
     std::list<AudioFrameWithData>& audio_frames) {
   ASSERT_TRUE(audio_elements.contains(audio_element_id));
 
@@ -86,7 +91,7 @@ void AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
       .obu = AudioFrameObu(ObuHeader(), substream_id, {}),
       .start_timestamp = start_timestamp,
       .end_timestamp = end_timestamp,
-      .pcm_samples = kOriginalSamplesAreIrrelevant,
+      .encoded_samples = kOriginalSamplesAreIrrelevant,
       .down_mixing_params = {.in_bitstream = false},
       .audio_element_with_data = &audio_elements.at(audio_element_id)});
 }
@@ -96,7 +101,8 @@ MixGainParamDefinition CreateDemixingParamDefinition(
   MixGainParamDefinition mix_gain_param_definition;
   mix_gain_param_definition.parameter_id_ = parameter_id;
   mix_gain_param_definition.parameter_rate_ = 48000;
-  mix_gain_param_definition.param_definition_mode_ = 0;
+  mix_gain_param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParamDefinition;
   mix_gain_param_definition.duration_ = 8;
   mix_gain_param_definition.constant_subblock_duration_ = 8;
 
@@ -110,9 +116,9 @@ void AddMixGainParameterBlock(
   auto data = std::make_unique<MixGainParameterData>();
   data->animation_type = MixGainParameterData::kAnimateStep;
   data->param_data = AnimationStepInt16{.start_point_value = 1};
-  auto parameter_block = std::make_unique<ParameterBlockObu>(
-      ObuHeader(), param_definition.parameter_id_, param_definition);
-  ASSERT_THAT(parameter_block->InitializeSubblocks(), IsOk());
+  auto parameter_block =
+      ParameterBlockObu::CreateMode0(ObuHeader(), param_definition);
+  ASSERT_THAT(parameter_block, NotNull());
   parameter_block->subblocks_[0].param_data = std::move(data);
   parameter_blocks.emplace_back(ParameterBlockWithData{
       .obu = std::move(parameter_block),
@@ -121,10 +127,9 @@ void AddMixGainParameterBlock(
   });
 }
 
-void InitializeOneFrameIaSequence(
-    absl::flat_hash_map<uint32_t, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
-    std::list<AudioFrameWithData>& audio_frames) {
+void InitializeOneFrameIaSequence(CodecConfigsById& codec_config_obus,
+                                  AudioElementsById& audio_elements,
+                                  std::list<AudioFrameWithData>& audio_frames) {
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
@@ -136,8 +141,7 @@ void InitializeOneFrameIaSequence(
 }
 
 void InitializePrerequsiteObusForTwoSubstreams(
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements) {
+    CodecConfigsById& codec_config_obus, AudioElementsById& audio_elements) {
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
   AddAmbisonicsMonoAudioElementWithSubstreamIds(
@@ -149,8 +153,8 @@ void InitializePrerequsiteObusForTwoSubstreams(
 }
 
 TEST(Create, PopulatesMemberVariablesWithOneAudioFrame) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
 
@@ -165,8 +169,8 @@ TEST(Create, PopulatesMemberVariablesWithOneAudioFrame) {
 }
 
 TEST(Create, PopulatesMemberVariablesWithOneParameterBlock) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   std::list<ParameterBlockWithData> parameter_blocks;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
@@ -183,8 +187,8 @@ TEST(Create, PopulatesMemberVariablesWithOneParameterBlock) {
 }
 
 TEST(Create, OrderingByAscendingParameterId) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   std::list<ParameterBlockWithData> parameter_blocks;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
@@ -214,8 +218,8 @@ TEST(Create, OrderingByAscendingParameterId) {
 
 TEST(CompareAudioElementIdAudioSubstreamId,
      OrdersByAudioElementIdThenSubstreamId) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
   constexpr uint32_t kFirstAudioElementId = 1;
@@ -267,8 +271,8 @@ TEST(CompareAudioElementIdAudioSubstreamId,
 }
 
 TEST(Create, MaintainsArbitraryObusInInputOrder) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   std::list<ArbitraryObu> arbitrary_obus;
@@ -291,8 +295,8 @@ TEST(Create, MaintainsArbitraryObusInInputOrder) {
 TEST(Create, SetsStartTimestamp) {
   constexpr InternalTimestamp kExpectedStartTimestamp = 123456789;
   constexpr InternalTimestamp kEndTimestamp = kExpectedStartTimestamp + 8;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   audio_frames.front().start_timestamp = kExpectedStartTimestamp;
@@ -308,8 +312,8 @@ TEST(Create, SetsStartTimestamp) {
 TEST(Create, SetsEndTimestamp) {
   constexpr InternalTimestamp kStartTimestamp = 123456789;
   constexpr InternalTimestamp kExpectedEndTimestamp = kStartTimestamp + 8;
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   audio_frames.front().start_timestamp = kStartTimestamp;
@@ -323,8 +327,8 @@ TEST(Create, SetsEndTimestamp) {
 }
 
 TEST(Create, SetsNumSamplesToTrimAtStart) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   const uint32_t kExpectedNumSamplesToTrimAtStart = 4;
@@ -340,8 +344,8 @@ TEST(Create, SetsNumSamplesToTrimAtStart) {
 }
 
 TEST(Create, SetsNumUntrimmedSamplesToZeroForFullyTrimmedAudioFrame) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   // Ok. Fully trimmed frames are allowed. They are common in codecs like
@@ -358,8 +362,8 @@ TEST(Create, SetsNumUntrimmedSamplesToZeroForFullyTrimmedAudioFrame) {
 }
 
 TEST(Create, SetsNumUntrimmedSamples) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   audio_frames.front().obu.header_ = ObuHeader{
@@ -376,15 +380,76 @@ TEST(Create, SetsNumUntrimmedSamples) {
             kExpectedNumUntrimmedSamples);
 }
 
-TEST(Create, FailsWithNoAudioFrames) {
+TEST(Create, FailsWithNoAudioFramesAndNoArbitraryObus) {
   EXPECT_THAT(TemporalUnitView::Create(kNoParameterBlocks, kNoAudioFrames,
                                        kNoArbitraryObus),
               Not(IsOk()));
 }
 
+TEST(Create, SucceedsWithNoAudioFramesIfArbitraryObusArePresent) {
+  // To support files in the test suite, we allow arbitrary OBUs to be present
+  // in the absence of an audio frame. As long as one of the arbitrary OBUs
+  // invalidates the bitstream.
+  constexpr InternalTimestamp kInsertionTick = 123456789;
+  const std::vector<ArbitraryObu> arbitrary_obus = {
+      ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
+                   ArbitraryObu::kInsertionHookAfterParameterBlocksAtTick,
+                   kInsertionTick, kInvalidatesBitstream)};
+
+  const auto temporal_unit = TemporalUnitView::Create(
+      kNoParameterBlocks, kNoAudioFrames, arbitrary_obus);
+  ASSERT_THAT(temporal_unit, IsOk());
+
+  EXPECT_TRUE(temporal_unit->audio_frames_.empty());
+  EXPECT_TRUE(temporal_unit->parameter_blocks_.empty());
+  EXPECT_EQ(arbitrary_obus.size(), temporal_unit->arbitrary_obus_.size());
+  EXPECT_EQ(temporal_unit->start_timestamp_, kInsertionTick);
+  EXPECT_EQ(temporal_unit->end_timestamp_, kInsertionTick);
+  EXPECT_EQ(temporal_unit->num_samples_to_trim_at_start_, 0);
+  EXPECT_EQ(temporal_unit->num_untrimmed_samples_, 0);
+}
+
+TEST(Create, FailsWithNoAudioFramesIfNoArbitraryInvalidesTheBitstream) {
+  constexpr InternalTimestamp kInsertionTick = 123456789;
+  const std::vector<ArbitraryObu> arbitrary_obus = {
+      ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
+                   ArbitraryObu::kInsertionHookAfterParameterBlocksAtTick,
+                   kInsertionTick, kDoesNotInvalidateBitstream)};
+
+  EXPECT_THAT(TemporalUnitView::Create(kNoParameterBlocks, kNoAudioFrames,
+                                       arbitrary_obus),
+              Not(IsOk()));
+}
+
+TEST(Create, FailsWithNoAudioFramesAndArbitraryObusWithNoInsertionTick) {
+  const std::vector<ArbitraryObu> arbitrary_obus = {
+      ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
+                   ArbitraryObu::kInsertionHookAfterParameterBlocksAtTick,
+                   kNoInsertionTick, kInvalidatesBitstream)};
+
+  EXPECT_THAT(TemporalUnitView::Create(kNoParameterBlocks, kNoAudioFrames,
+                                       arbitrary_obus),
+              Not(IsOk()));
+}
+
+TEST(Create,
+     FailsWithNoAudioFramesAndArbitraryObusHaveMismatchingInsertionTicks) {
+  const std::vector<ArbitraryObu> arbitrary_obus = {
+      ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
+                   ArbitraryObu::kInsertionHookAfterParameterBlocksAtTick,
+                   kFirstTimestamp, kInvalidatesBitstream),
+      ArbitraryObu(kObuIaReserved25, ObuHeader(), {},
+                   ArbitraryObu::kInsertionHookAfterParameterBlocksAtTick,
+                   kNoInsertionTick, kInvalidatesBitstream)};
+
+  EXPECT_THAT(TemporalUnitView::Create(kNoParameterBlocks, kNoAudioFrames,
+                                       arbitrary_obus),
+              Not(IsOk()));
+}
+
 TEST(CreateFromPointers, FailsIfAudioFramesContainNullPtrs) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   InitializePrerequisiteObusForOneSubstream(codec_config_obus, audio_elements);
   constexpr std::array<const AudioFrameWithData*, 1> kNullAudioFramePtr = {
       nullptr};
@@ -396,8 +461,8 @@ TEST(CreateFromPointers, FailsIfAudioFramesContainNullPtrs) {
 }
 
 TEST(CreateFromPointers, FailsIfParameterBlocksContainNullPtrs) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   const std::vector<const AudioFrameWithData*> audio_frames_ptrs = {
@@ -412,8 +477,8 @@ TEST(CreateFromPointers, FailsIfParameterBlocksContainNullPtrs) {
 }
 
 TEST(CreateFromPointers, FailsIfArbitraryObusContainNullPtrs) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   const std::vector<const AudioFrameWithData*> audio_frames_ptrs = {
@@ -427,8 +492,8 @@ TEST(CreateFromPointers, FailsIfArbitraryObusContainNullPtrs) {
 }
 
 TEST(Create, ReturnsErrorIfAudioElementWithDataIsNullptr) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializePrerequisiteObusForOneSubstream(codec_config_obus, audio_elements);
   AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
@@ -443,8 +508,8 @@ TEST(Create, ReturnsErrorIfAudioElementWithDataIsNullptr) {
 }
 
 TEST(Create, ReturnsErrorIfCodecConfigIsNullptr) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializePrerequisiteObusForOneSubstream(codec_config_obus, audio_elements);
   AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
@@ -459,8 +524,8 @@ TEST(Create, ReturnsErrorIfCodecConfigIsNullptr) {
 }
 
 TEST(Create, ReturnsErrorIfTrimmingIsImplausible) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   // Corrupt the audio frame. Trim cannot be greater than the total number of
@@ -475,8 +540,8 @@ TEST(Create, ReturnsErrorIfTrimmingIsImplausible) {
 }
 
 TEST(Create, ReturnsErrorIfSubstreamIdsAreRepeated) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
   constexpr DecodedUleb128 kRepeatedSubstreamId = kFirstSubstreamId;
@@ -490,8 +555,8 @@ TEST(Create, ReturnsErrorIfSubstreamIdsAreRepeated) {
 }
 
 TEST(Create, ReturnsErrorIfTrimmingIsInconsistent) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializePrerequsiteObusForTwoSubstreams(codec_config_obus, audio_elements);
   AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
@@ -513,8 +578,8 @@ TEST(Create, ReturnsErrorIfTrimmingIsInconsistent) {
 }
 
 TEST(Create, ReturnsErrorIfAudioFrameTimestampsAreInconsistent) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   InitializePrerequsiteObusForTwoSubstreams(codec_config_obus, audio_elements);
   AddEmptyAudioFrameWithAudioElementIdSubstreamIdAndTimestamps(
@@ -531,8 +596,8 @@ TEST(Create, ReturnsErrorIfAudioFrameTimestampsAreInconsistent) {
 }
 
 TEST(Create, ReturnsErrorIfParameterBlockTimestampsAreInconsistent) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   std::list<ParameterBlockWithData> parameter_blocks;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
@@ -548,8 +613,8 @@ TEST(Create, ReturnsErrorIfParameterBlockTimestampsAreInconsistent) {
 }
 
 TEST(Create, ReturnsErrorIfParameterBlockIdsAreRepeated) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   std::list<ParameterBlockWithData> parameter_blocks;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);
@@ -566,8 +631,8 @@ TEST(Create, ReturnsErrorIfParameterBlockIdsAreRepeated) {
 }
 
 TEST(Create, ReturnsErrorIfArbitraryObuTimestampsAreInconsistent) {
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<uint32_t, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   std::list<AudioFrameWithData> audio_frames;
   std::list<ArbitraryObu> arbitrary_obus;
   InitializeOneFrameIaSequence(codec_config_obus, audio_elements, audio_frames);

@@ -16,8 +16,6 @@
 #include <utility>
 
 #include "absl/container/flat_hash_set.h"
-#include "absl/log/check.h"
-#include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -42,7 +40,7 @@ absl::Status ValidateContainerSizeEqual(absl::string_view field_name,
                                         const Container& container,
                                         ReportedSize reported_size) {
   const auto actual_size = container.size();
-  if (actual_size == reported_size) [[likely]] {
+  if (static_cast<ReportedSize>(actual_size) == reported_size) [[likely]] {
     return absl::OkStatus();
   }
   return absl::InvalidArgumentError(absl::StrCat(

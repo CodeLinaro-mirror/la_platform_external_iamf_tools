@@ -15,9 +15,8 @@
 #include <vector>
 
 #include "absl/base/no_destructor.h"
-#include "absl/container/flat_hash_map.h"
-#include "absl/log/check.h"
-#include "absl/log/log.h"
+#include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -27,6 +26,7 @@
 #include "iamf/common/utils/map_utils.h"
 #include "iamf/common/utils/validation_utils.h"
 #include "iamf/common/write_bit_buffer.h"
+#include "iamf/obu/types.h"
 
 // These defines are not part of an official API and are likely to change or be
 // removed.  Please do not depend on them.
@@ -61,7 +61,7 @@ absl::Status ValidateAudioRollDistance(int16_t audio_roll_distance) {
 // 14496-1:2010 expandable size field prepended.
 absl::Status PrependWithIso14496_1Expanded(const WriteBitBuffer& original_wb,
                                            WriteBitBuffer& output_wb) {
-  CHECK(original_wb.IsByteAligned());
+  ABSL_CHECK(original_wb.IsByteAligned());
   if (original_wb.bit_buffer().size() > kMaxClassSize) {
     return absl::ResourceExhaustedError(
         absl::StrCat("Buffer size ", original_wb.bit_buffer().size(),
@@ -116,13 +116,40 @@ absl::Status AdvanceBufferToPosition(absl::string_view debugging_context,
     return absl::OkStatus();
   } else if (actual_position < expected_position) {
     // Advance and consume the extension.
-    extension.resize((expected_position - actual_position) / 8);
+    const int64_t extension_size_bytes =
+        (expected_position - actual_position) / 8;
+    if (extension_size_bytes > kEntireObuSizeMaxTwoMegabytes) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Extension size ", extension_size_bytes,
+                       " exceeds maximum OBU size (2 MB)."));
+    }
+    extension.resize(extension_size_bytes);
     return rb.ReadUint8Span(absl::MakeSpan(extension));
   } else {
     // The buffer is already past the position.
     return absl::OutOfRangeError(
         absl::StrCat("Not enough bytes to parse ", debugging_context, "."));
   }
+}
+
+absl::Status GetSampleFrequency(
+    AudioSpecificConfig::SampleFrequencyIndex sample_frequency_index,
+    uint32_t& output_sample_frequency) {
+  output_sample_frequency = 0;
+  static const auto kSampleFrequencyIndexToSampleFrequency =
+      BuildStaticMapFromPairs(
+          AacDecoderConfig::kSampleFrequencyIndexAndSampleFrequency);
+
+  if (sample_frequency_index == SampleFrequencyIndex::kReservedA ||
+      sample_frequency_index == SampleFrequencyIndex::kReservedB) {
+    // Reject values reserved by the AAC spec.
+    return absl::UnimplementedError(absl::StrCat(
+        "Reserved sample_frequency_index= ", sample_frequency_index));
+  }
+
+  return CopyFromMap(
+      *kSampleFrequencyIndexToSampleFrequency, sample_frequency_index,
+      "Sample rate for AAC Sampling Frequency Index", output_sample_frequency);
 }
 
 }  // namespace
@@ -166,6 +193,11 @@ absl::Status AacDecoderConfig::Validate() const {
   RETURN_IF_NOT_OK(ValidateEqual(
       audio_specific_config.ga_specific_config_.extension_flag,
       AudioSpecificConfig::GaSpecificConfig::kExtensionFlag, "extension_flag"));
+
+  // Also check the sample rate is valid.
+  uint32_t ignored_sample_rate;
+  RETURN_IF_NOT_OK(GetOutputSampleRate(ignored_sample_rate));
+
   return absl::OkStatus();
 }
 
@@ -173,18 +205,12 @@ absl::Status AudioSpecificConfig::ValidateAndWrite(WriteBitBuffer& wb) const {
   RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(audio_object_type_, 5));
   RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(
       static_cast<uint32_t>(sample_frequency_index_), 4));
-  if (sample_frequency_index_ == SampleFrequencyIndex::kEscapeValue) {
-    RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(sampling_frequency_, 24));
-  }
   RETURN_IF_NOT_OK(wb.WriteUnsignedLiteral(channel_configuration_, 4));
 
   // Write nested `ga_specific_config`.
-  RETURN_IF_NOT_OK(
-      wb.WriteUnsignedLiteral(ga_specific_config_.frame_length_flag, 1));
-  RETURN_IF_NOT_OK(
-      wb.WriteUnsignedLiteral(ga_specific_config_.depends_on_core_coder, 1));
-  RETURN_IF_NOT_OK(
-      wb.WriteUnsignedLiteral(ga_specific_config_.extension_flag, 1));
+  RETURN_IF_NOT_OK(wb.WriteBoolean(ga_specific_config_.frame_length_flag));
+  RETURN_IF_NOT_OK(wb.WriteBoolean(ga_specific_config_.depends_on_core_coder));
+  RETURN_IF_NOT_OK(wb.WriteBoolean(ga_specific_config_.extension_flag));
 
   return absl::OkStatus();
 }
@@ -195,9 +221,11 @@ absl::Status AudioSpecificConfig::Read(ReadBitBuffer& rb) {
   RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(4, sample_frequency_index_uint8));
   sample_frequency_index_ =
       static_cast<SampleFrequencyIndex>(sample_frequency_index_uint8);
-  if (sample_frequency_index_ == SampleFrequencyIndex::kEscapeValue) {
-    RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(24, sampling_frequency_));
-  }
+  // Check that we understand the sample rate. If it is reserved or the escape
+  // value, we won't be able to work with it.
+  uint32_t ignored_sample_rate;
+  RETURN_IF_NOT_OK(
+      GetSampleFrequency(sample_frequency_index_, ignored_sample_rate));
   RETURN_IF_NOT_OK(rb.ReadUnsignedLiteral(4, channel_configuration_));
 
   // Write nested `ga_specific_config`.
@@ -221,8 +249,8 @@ absl::Status AacDecoderConfig::ValidateAndWrite(int16_t audio_roll_distance,
     RETURN_IF_NOT_OK(
         wb_internal.WriteUnsignedLiteral(object_type_indication_, 8));
     RETURN_IF_NOT_OK(wb_internal.WriteUnsignedLiteral(stream_type_, 6));
-    RETURN_IF_NOT_OK(wb_internal.WriteUnsignedLiteral(upstream_, 1));
-    RETURN_IF_NOT_OK(wb_internal.WriteUnsignedLiteral(reserved_, 1));
+    RETURN_IF_NOT_OK(wb_internal.WriteBoolean(upstream_));
+    RETURN_IF_NOT_OK(wb_internal.WriteBoolean(reserved_));
     RETURN_IF_NOT_OK(wb_internal.WriteUnsignedLiteral(buffer_size_db_, 24));
     RETURN_IF_NOT_OK(wb_internal.WriteUnsignedLiteral(max_bitrate_, 32));
     RETURN_IF_NOT_OK(wb_internal.WriteUnsignedLiteral(average_bit_rate_, 32));
@@ -281,43 +309,9 @@ absl::Status AacDecoderConfig::ReadAndValidate(int16_t audio_roll_distance,
 
 absl::Status AacDecoderConfig::GetOutputSampleRate(
     uint32_t& output_sample_rate) const {
-  using enum AudioSpecificConfig::SampleFrequencyIndex;
-  static const absl::NoDestructor<
-      absl::flat_hash_map<AudioSpecificConfig::SampleFrequencyIndex, uint32_t>>
-      kSampleFrequencyIndexToSampleFrequency({{k96000, 96000},
-                                              {k88200, 88200},
-                                              {k64000, 64000},
-                                              {k48000, 48000},
-                                              {k44100, 44100},
-                                              {k32000, 32000},
-                                              {k24000, 24000},
-                                              {k22050, 22050},
-                                              {k16000, 16000},
-                                              {k12000, 12000},
-                                              {k11025, 11025},
-                                              {k8000, 8000},
-                                              {k7350, 7350}});
-
-  const auto sample_frequency_index =
-      decoder_specific_info_.audio_specific_config.sample_frequency_index_;
-
-  if (sample_frequency_index == SampleFrequencyIndex::kEscapeValue) {
-    // Accept the value directly from the bitstream.
-    output_sample_rate =
-        decoder_specific_info_.audio_specific_config.sampling_frequency_;
-    return absl::OkStatus();
-  }
-
-  if (sample_frequency_index == SampleFrequencyIndex::kReservedA ||
-      sample_frequency_index == SampleFrequencyIndex::kReservedB) {
-    // Reject values reserved by the AAC spec.
-    return absl::UnimplementedError(absl::StrCat(
-        "Reserved sample_frequency_index= ", sample_frequency_index));
-  }
-
-  return CopyFromMap(
-      *kSampleFrequencyIndexToSampleFrequency, sample_frequency_index,
-      "Sample rate for AAC Sampling Frequency Index", output_sample_rate);
+  return GetSampleFrequency(
+      decoder_specific_info_.audio_specific_config.sample_frequency_index_,
+      output_sample_rate);
 }
 
 uint8_t AacDecoderConfig::GetBitDepthToMeasureLoudness() {
@@ -327,38 +321,36 @@ uint8_t AacDecoderConfig::GetBitDepthToMeasureLoudness() {
 }
 
 void AudioSpecificConfig::Print() const {
-  LOG(INFO) << "        audio_object_type= "
-            << absl::StrCat(audio_object_type_);
-  LOG(INFO) << "        sample_frequency_index= "
-            << absl::StrCat(sample_frequency_index_);
-  if (sample_frequency_index_ == SampleFrequencyIndex::kEscapeValue) {
-    LOG(INFO) << "        sampling_frequency= " << sampling_frequency_;
-  }
-  LOG(INFO) << "        channel_configuration= "
-            << absl::StrCat(channel_configuration_);
-  LOG(INFO) << "      ga_specific_info(aac):";
-  LOG(INFO) << "        frame_length_flag= "
-            << ga_specific_config_.frame_length_flag;
-  LOG(INFO) << "        depends_on_core_coder= "
-            << ga_specific_config_.depends_on_core_coder;
-  LOG(INFO) << "        extension_flag= " << ga_specific_config_.extension_flag;
+  ABSL_VLOG(1) << "        audio_object_type= "
+               << absl::StrCat(audio_object_type_);
+  ABSL_VLOG(1) << "        sample_frequency_index= "
+               << absl::StrCat(sample_frequency_index_);
+  ABSL_VLOG(1) << "        channel_configuration= "
+               << absl::StrCat(channel_configuration_);
+  ABSL_VLOG(1) << "      ga_specific_info(aac):";
+  ABSL_VLOG(1) << "        frame_length_flag= "
+               << ga_specific_config_.frame_length_flag;
+  ABSL_VLOG(1) << "        depends_on_core_coder= "
+               << ga_specific_config_.depends_on_core_coder;
+  ABSL_VLOG(1) << "        extension_flag= "
+               << ga_specific_config_.extension_flag;
 }
 
 void AacDecoderConfig::Print() const {
-  LOG(INFO) << "    decoder_config(aac):";
-  LOG(INFO) << "      object_type_indication= "
-            << absl::StrCat(object_type_indication_);
-  LOG(INFO) << "      stream_type= " << absl::StrCat(stream_type_);
-  LOG(INFO) << "      upstream= " << upstream_;
-  LOG(INFO) << "      reserved= " << reserved_;
-  LOG(INFO) << "      buffer_size_db= " << buffer_size_db_;
-  LOG(INFO) << "      max_bitrate= " << max_bitrate_;
-  LOG(INFO) << "      average_bit_rate= " << average_bit_rate_;
-  LOG(INFO) << "      decoder_specific_info(aac):";
+  ABSL_VLOG(1) << "    decoder_config(aac):";
+  ABSL_VLOG(1) << "      object_type_indication= "
+               << absl::StrCat(object_type_indication_);
+  ABSL_VLOG(1) << "      stream_type= " << absl::StrCat(stream_type_);
+  ABSL_VLOG(1) << "      upstream= " << upstream_;
+  ABSL_VLOG(1) << "      reserved= " << reserved_;
+  ABSL_VLOG(1) << "      buffer_size_db= " << buffer_size_db_;
+  ABSL_VLOG(1) << "      max_bitrate= " << max_bitrate_;
+  ABSL_VLOG(1) << "      average_bit_rate= " << average_bit_rate_;
+  ABSL_VLOG(1) << "      decoder_specific_info(aac):";
 
   decoder_specific_info_.audio_specific_config.Print();
-  LOG(INFO) << "      // decoder_specific_info_extension omitted.";
-  LOG(INFO) << "      // decoder_config_extension omitted.";
+  ABSL_VLOG(1) << "      // decoder_specific_info_extension omitted.";
+  ABSL_VLOG(1) << "      // decoder_config_extension omitted.";
 }
 
 }  // namespace iamf_tools

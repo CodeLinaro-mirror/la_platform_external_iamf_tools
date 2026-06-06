@@ -26,18 +26,17 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
-#include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/loudness_calculator_base.h"
 #include "iamf/cli/loudness_calculator_factory_base.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/renderer/audio_element_renderer_base.h"
 #include "iamf/cli/renderer_factory.h"
 #include "iamf/cli/sample_processor_base.h"
-#include "iamf/obu/audio_element.h"
 #include "iamf/obu/codec_config.h"
 #include "iamf/obu/mix_presentation.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -69,19 +68,6 @@ namespace iamf_tools {
  */
 class RenderingMixPresentationFinalizer {
  public:
-  // -- Rendering Metadata struct definitions --
-
-  // Common metadata for rendering an audio element and independent of
-  // each frame.
-  struct AudioElementRenderingMetadata {
-    std::unique_ptr<AudioElementRendererBase> renderer;
-
-    // Pointers to the audio element and the associated codec config. They
-    // contain useful information for rendering.
-    const AudioElementObu* audio_element;
-    const CodecConfigObu* codec_config;
-  };
-
   // Contains rendering metadata for all audio elements in a given layout.
   struct LayoutRenderingMetadata {
     bool can_render;
@@ -91,7 +77,10 @@ class RenderingMixPresentationFinalizer {
     // Controlled by the `LoudnessCalculatorFactory`; may be `nullptr` if the
     // user does not want loudness calculated for this layout.
     std::unique_ptr<LoudnessCalculatorBase> loudness_calculator;
-    std::vector<AudioElementRenderingMetadata> audio_element_rendering_metadata;
+
+    // Renderers for each audio element.
+    std::vector<std::unique_ptr<AudioElementRendererBase>> renderers;
+
     // The number of channels in this layout.
     int32_t num_channels;
     // The start time stamp of the current frames to be rendered within this
@@ -99,11 +88,11 @@ class RenderingMixPresentationFinalizer {
     InternalTimestamp start_timestamp;
 
     // Reusable buffer for storing rendered samples.
-    std::vector<std::vector<int32_t>> rendered_samples;
+    std::vector<std::vector<InternalSampleType>> rendered_samples;
 
     // Vector of views into the valid portions of the channels in
     // `rendered_samples`.
-    std::vector<absl::Span<const int32_t>> valid_rendered_samples;
+    std::vector<absl::Span<const InternalSampleType>> valid_rendered_samples;
   };
 
   // We need to store rendering metadata for each submix, layout, and audio
@@ -114,6 +103,8 @@ class RenderingMixPresentationFinalizer {
   struct SubmixRenderingMetadata {
     uint32_t common_sample_rate;
     std::vector<SubMixAudioElement> audio_elements_in_sub_mix;
+    std::vector<const CodecConfigObu*> codec_configs_in_sub_mix;
+
     // Mix gain applied to the entire submix.
     std::unique_ptr<MixGainParamDefinition> mix_gain;
     // This vector will contain one LayoutRenderingMetadata per layout in the
@@ -175,12 +166,12 @@ class RenderingMixPresentationFinalizer {
    * \return `absl::OkStatus()` on success. A specific status on failure.
    */
   static absl::StatusOr<RenderingMixPresentationFinalizer> Create(
-      const RendererFactoryBase* /* absl_nullable */ renderer_factory,
-      const LoudnessCalculatorFactoryBase* /* absl_nullable */
+      const RendererFactoryBase* absl_nullable renderer_factory,
+      const LoudnessCalculatorFactoryBase* absl_nullable
           loudness_calculator_factory,
-      const absl::flat_hash_map<uint32_t, AudioElementWithData>& audio_elements,
+      const DescriptorObus::AudioElementsById& audio_elements,
       const SampleProcessorFactory& sample_processor_factory,
-      const std::list<MixPresentationObu>& mix_presentation_obus);
+      const DescriptorObus::MixPresentationObus& mix_presentation_obus);
 
   /*!\brief Move constructor. */
   RenderingMixPresentationFinalizer(RenderingMixPresentationFinalizer&&) =
@@ -236,7 +227,7 @@ class RenderingMixPresentationFinalizer {
    * \param Post-processed samples, or rendered samples if no post-processor is
    *        available. A specific status on failure.
    */
-  absl::StatusOr<absl::Span<const absl::Span<const int32_t>>>
+  absl::StatusOr<absl::Span<const absl::Span<const InternalSampleType>>>
   GetPostProcessedSamplesAsSpan(DecodedUleb128 mix_presentation_id,
                                 size_t sub_mix_index,
                                 size_t layout_index) const;
@@ -258,8 +249,8 @@ class RenderingMixPresentationFinalizer {
    * \return List of finalized OBUs with calculated loudness information. A
    *         specific status on failure.
    */
-  absl::StatusOr<std::list<MixPresentationObu>> GetFinalizedMixPresentationObus(
-      bool validate_loudness);
+  absl::StatusOr<DescriptorObus::MixPresentationObus>
+  GetFinalizedMixPresentationObus(bool validate_loudness);
 
  private:
   enum State {
@@ -281,7 +272,7 @@ class RenderingMixPresentationFinalizer {
       absl::flat_hash_map<DecodedUleb128,
                           std::vector<SubmixRenderingMetadata>>&&
           mix_presentation_id_to_sub_mix_rendering_metadata,
-      std::list<MixPresentationObu>&& mix_presentation_obus)
+      DescriptorObus::MixPresentationObus&& mix_presentation_obus)
       : mix_presentation_id_to_sub_mix_rendering_metadata_(
             std::move(mix_presentation_id_to_sub_mix_rendering_metadata)),
         mix_presentation_obus_(std::move(mix_presentation_obus)) {}
@@ -294,7 +285,7 @@ class RenderingMixPresentationFinalizer {
       mix_presentation_id_to_sub_mix_rendering_metadata_;
 
   // Mix Presentation OBUs to render and measure the loudness of.
-  std::list<MixPresentationObu> mix_presentation_obus_;
+  DescriptorObus::MixPresentationObus mix_presentation_obus_;
 };
 
 }  // namespace iamf_tools

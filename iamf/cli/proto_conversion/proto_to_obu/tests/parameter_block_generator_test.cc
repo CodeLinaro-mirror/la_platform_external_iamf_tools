@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -26,18 +27,22 @@
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/cli_util.h"
 #include "iamf/cli/demixing_module.h"
+#include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
+#include "iamf/cli/obu_with_data_generator.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/parameter_block.pb.h"
 #include "iamf/cli/proto/user_metadata.pb.h"
 #include "iamf/cli/tests/cli_test_utils.h"
 #include "iamf/cli/user_metadata_builder/iamf_input_layout.h"
+#include "iamf/common/q_format_or_floating_point.h"
 #include "iamf/obu/audio_element.h"
-#include "iamf/obu/codec_config.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/mix_gain_parameter_data.h"
-#include "iamf/obu/param_definition_variant.h"
-#include "iamf/obu/param_definitions.h"
+#include "iamf/obu/obu_header.h"
+#include "iamf/obu/param_definitions/mix_gain_param_definition.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
@@ -47,7 +52,10 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
 using ::testing::NotNull;
+using CodecConfigsById = DescriptorObus::CodecConfigsById;
+using AudioElementsById = DescriptorObus::AudioElementsById;
 
 constexpr DecodedUleb128 kCodecConfigId = 200;
 constexpr DecodedUleb128 kAudioElementId = 300;
@@ -100,7 +108,6 @@ void ConfigureDemixingParameterBlocks(
       R"pb(
         parameter_id: 100
         duration: 8
-        num_subblocks: 1
         constant_subblock_duration: 8
         subblocks { demixing_info_parameter_data { dmixp_mode: DMIXP_MODE_3 } }
         start_timestamp: 0
@@ -110,7 +117,6 @@ void ConfigureDemixingParameterBlocks(
       R"pb(
         parameter_id: 100
         duration: 8
-        num_subblocks: 1
         constant_subblock_duration: 8
         subblocks { demixing_info_parameter_data { dmixp_mode: DMIXP_MODE_2 } }
         start_timestamp: 8
@@ -118,11 +124,10 @@ void ConfigureDemixingParameterBlocks(
       user_metadata.add_parameter_block_metadata()));
 }
 
-void InitializePrerequisiteObus(
-    IamfInputLayout input_layout,
-    absl::Span<const DecodedUleb128> substream_ids,
-    absl::flat_hash_map<DecodedUleb128, CodecConfigObu>& codec_config_obus,
-    absl::flat_hash_map<DecodedUleb128, AudioElementWithData>& audio_elements) {
+void InitializePrerequisiteObus(IamfInputLayout input_layout,
+                                absl::Span<const DecodedUleb128> substream_ids,
+                                CodecConfigsById& codec_config_obus,
+                                AudioElementsById& audio_elements) {
   constexpr uint32_t kSampleRate = 48000;
   AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
                                         codec_config_obus);
@@ -160,8 +165,8 @@ TEST(ParameterBlockGeneratorTest, GenerateTwoDemixingParameterBlocks) {
   ConfigureDemixingParameterBlocks(user_metadata);
 
   // Initialize pre-requisite OBUs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   InitializePrerequisiteObus(IamfInputLayout::kStereo, kOneSubstreamId,
                              codec_config_obus, audio_elements);
 
@@ -228,7 +233,6 @@ void ConfigureMixGainParameterBlocks(
       R"pb(
         parameter_id: 100
         duration: 8
-        num_subblocks: 1
         constant_subblock_duration: 8
         subblocks:
         [ {
@@ -244,7 +248,6 @@ void ConfigureMixGainParameterBlocks(
       R"pb(
         parameter_id: 100
         duration: 8
-        num_subblocks: 1
         constant_subblock_duration: 8
         subblocks:
         [ {
@@ -262,10 +265,12 @@ void AddMixGainParamDefinition(
     const int16_t default_mix_gain, MixGainParamDefinition& param_definition,
     absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>&
         param_definition_variants) {
-  param_definition.default_mix_gain_ = default_mix_gain;
+  param_definition.default_mix_gain_ =
+      QFormatOrFloatingPoint::MakeFromQ7_8(default_mix_gain);
   param_definition.parameter_id_ = kParameterId;
   param_definition.parameter_rate_ = 48000;
-  param_definition.param_definition_mode_ = 1;
+  param_definition.param_definition_mode_ =
+      ParamDefinition::kModeScheduleInParameterBlock;
   param_definition.reserved_ = 0;
   param_definition_variants.emplace(kParameterId, param_definition);
 }
@@ -275,8 +280,8 @@ TEST(ParameterBlockGeneratorTest, GenerateMixGainParameterBlocks) {
   ConfigureMixGainParameterBlocks(user_metadata);
 
   // Initialize pre-requisite OBUs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   InitializePrerequisiteObus(IamfInputLayout::kStereo, kOneSubstreamId,
                              codec_config_obus, audio_elements);
 
@@ -341,7 +346,6 @@ void ConfigureReconGainParameterBlocks(
       R"pb(
         parameter_id: 100
         duration: 8
-        num_subblocks: 1
         constant_subblock_duration: 8
         subblocks:
         [ {
@@ -362,7 +366,6 @@ void ConfigureReconGainParameterBlocks(
       R"pb(
         parameter_id: 100
         duration: 8
-        num_subblocks: 1
         constant_subblock_duration: 8
         subblocks:
         [ {
@@ -381,38 +384,40 @@ void ConfigureReconGainParameterBlocks(
       user_metadata.add_parameter_block_metadata()));
 }
 
-void PrepareAudioElementWithDataForReconGain(
-    AudioElementWithData& audio_element_with_data) {
-  audio_element_with_data.channel_numbers_for_layers = {
-      {2, 0, 0},  // Stereo.
-      {5, 1, 0},  // 5.1.
-  };
-
+void Add5_1AudioElementForReconGain(DecodedUleb128 audio_element_id,
+                                    const CodecConfigsById& codec_config_obus,
+                                    AudioElementsById& audio_elements) {
   // To compute recon gains, we need at least two layers in the
   // `ScalableChannelLayoutConfig`.
-  auto& audio_element_obu = audio_element_with_data.obu;
-  EXPECT_THAT(audio_element_obu.InitializeScalableChannelLayout(2, 0), IsOk());
-  auto& layer_configs =
-      std::get<ScalableChannelLayoutConfig>(audio_element_obu.config_)
-          .channel_audio_layer_configs;
-
-  // First layer.
-  layer_configs[0] = ChannelAudioLayerConfig{
-      .loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
-      .output_gain_is_present_flag = 0,
-      .recon_gain_is_present_flag = 0,
-      .reserved_a = 0,
-      .substream_count = 1,
-      .coupled_substream_count = 1,
+  const ScalableChannelLayoutConfig scalable_channel_layout_config = {
+      .channel_audio_layer_configs = {
+          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayoutStereo,
+           .recon_gain_is_present_flag = 0,
+           .substream_count = 1,
+           .coupled_substream_count = 1},
+          {.loudspeaker_layout = ChannelAudioLayerConfig::kLayout5_1_ch,
+           .recon_gain_is_present_flag = 1,
+           .reserved_a = 0,
+           .substream_count = 3,
+           .coupled_substream_count = 1},
+      }};
+  constexpr std::array<DecodedUleb128, 4> kSubstreamIds{0, 1, 2, 3};
+  auto audio_element_obu = AudioElementObu::CreateForScalableChannelLayout(
+      ObuHeader(), audio_element_id, /*reserved=*/0, kCodecConfigId,
+      kSubstreamIds, scalable_channel_layout_config);
+  ASSERT_THAT(audio_element_obu, IsOk());
+  AudioElementWithData audio_element_with_data = {
+      .obu = *std::move(audio_element_obu),
+      .codec_config = &codec_config_obus.at(kCodecConfigId),
   };
-  layer_configs[1] = ChannelAudioLayerConfig{
-      .loudspeaker_layout = ChannelAudioLayerConfig::kLayout5_1_ch,
-      .output_gain_is_present_flag = 0,
-      .recon_gain_is_present_flag = 1,
-      .reserved_a = 0,
-      .substream_count = 3,
-      .coupled_substream_count = 1,
-  };
+  ASSERT_THAT(ObuWithDataGenerator::FinalizeScalableChannelLayoutConfig(
+                  audio_element_with_data.obu.audio_substream_ids_,
+                  scalable_channel_layout_config,
+                  audio_element_with_data.substream_id_to_labels,
+                  audio_element_with_data.label_to_output_gain,
+                  audio_element_with_data.channel_numbers_for_layers),
+              IsOk());
+  audio_elements.emplace(audio_element_id, std::move(audio_element_with_data));
 }
 
 IdLabeledFrameMap PrepareIdLabeledFrameMap() {
@@ -433,13 +438,15 @@ TEST(ParameterBlockGeneratorTest, GenerateReconGainParameterBlocks) {
   ConfigureReconGainParameterBlocks(user_metadata);
 
   // Initialize pre-requisite OBUs.
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
-  InitializePrerequisiteObus(IamfInputLayout::k5_1, kFourSubtreamIds,
-                             codec_config_obus, audio_elements);
+  CodecConfigsById codec_config_obus;
+  constexpr uint32_t kSampleRate = 48000;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
 
-  // Extra data needed to compute recon gain.
-  PrepareAudioElementWithDataForReconGain(audio_elements.begin()->second);
+  // Add a multi-layer 5.1 Audio Element to compute recon gain.
+  AudioElementsById audio_elements;
+  Add5_1AudioElementForReconGain(kAudioElementId, codec_config_obus,
+                                 audio_elements);
 
   // Add a recon gain parameter definition inside the Audio Element OBU.
   AddReconGainParamDefinition(kParameterId, kParameterRate, kDuration,
@@ -513,12 +520,84 @@ TEST(ParameterBlockGeneratorTest, GenerateReconGainParameterBlocks) {
   }
 }
 
+TEST(ParameterBlockGeneratorTest,
+     GenerateMixGainParameterBlocksWithVariableSubblockDurations) {
+  iamf_tools_cli_proto::UserMetadata user_metadata;
+  // One block which spans 16 ticks. It has two subblocks with different
+  // durations.
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        parameter_id: 100
+        duration: 16
+        constant_subblock_duration: 0
+        subblocks:
+        [ {
+          subblock_duration: 5
+          mix_gain_parameter_data {
+            animation_type: ANIMATE_STEP
+            param_data { step { start_point_value: 0 } }
+          }
+        }
+          , {
+            subblock_duration: 11
+            mix_gain_parameter_data {
+              animation_type: ANIMATE_STEP
+              param_data { step { start_point_value: 0 } }
+            }
+          }],
+        start_timestamp: 0
+      )pb",
+      user_metadata.add_parameter_block_metadata()));
+  // Initialize pre-requisite OBUs.
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  InitializePrerequisiteObus(IamfInputLayout::kStereo, kOneSubstreamId,
+                             codec_config_obus, audio_elements);
+  // Add param definition. It would normally be owned by a Mix Presentation OBU.
+  MixGainParamDefinition param_definition;
+  const int16_t kDefaultMixGain = -123;
+  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
+      param_definition_variants;
+  AddMixGainParamDefinition(kDefaultMixGain, param_definition,
+                            param_definition_variants);
+  // Construct and initialize.
+  ParameterBlockGenerator generator(kOverrideComputedReconGains,
+                                    param_definition_variants);
+  EXPECT_THAT(generator.Initialize(audio_elements), IsOk());
+  // Global timing Module; needed when calling `GenerateMixGain()`.
+  auto global_timing_module =
+      GlobalTimingModule::Create(audio_elements, param_definition_variants);
+  ASSERT_THAT(global_timing_module, NotNull());
+
+  // Add and generate.
+  ASSERT_EQ(user_metadata.parameter_block_metadata_size(), 1);
+  EXPECT_THAT(generator.AddMetadata(user_metadata.parameter_block_metadata(0)),
+              IsOk());
+  std::list<ParameterBlockWithData> output_parameter_blocks;
+  EXPECT_THAT(
+      generator.GenerateMixGain(*global_timing_module, output_parameter_blocks),
+      IsOk());
+
+  // Validate output.
+  ASSERT_EQ(output_parameter_blocks.size(), 1);
+  const auto& parameter_block = output_parameter_blocks.front();
+  EXPECT_EQ(parameter_block.start_timestamp, 0);
+  EXPECT_EQ(parameter_block.end_timestamp, 16);
+  const auto& obu = parameter_block.obu;
+  EXPECT_EQ(obu->parameter_id_, kParameterId);
+  EXPECT_EQ(obu->GetDuration(), 16);
+  EXPECT_EQ(obu->GetNumSubblocks(), 2);
+  EXPECT_EQ(obu->GetConstantSubblockDuration(), 0);
+  EXPECT_EQ(obu->subblocks_[0].subblock_duration, 5);
+  EXPECT_EQ(obu->subblocks_[1].subblock_duration, 11);
+}
+
 TEST(Initialize, FailsWhenThereAreStrayParameterBlocks) {
   iamf_tools_cli_proto::UserMetadata user_metadata;
   // Initialize pre-requisite OBUs.
   ConfigureDemixingParameterBlocks(user_metadata);
-  absl::flat_hash_map<DecodedUleb128, CodecConfigObu> codec_config_obus;
-  absl::flat_hash_map<DecodedUleb128, AudioElementWithData> audio_elements;
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
   InitializePrerequisiteObus(IamfInputLayout::k5_1, kFourSubtreamIds,
                              codec_config_obus, audio_elements);
 
@@ -533,7 +612,7 @@ TEST(Initialize, FailsWhenThereAreStrayParameterBlocks) {
   // will fail because the generator cannot find the corresponding param
   // definitions for the parameter (i.e. they are "stray").
   for (const auto& metadata : user_metadata.parameter_block_metadata()) {
-    EXPECT_FALSE(generator.AddMetadata(metadata).ok());
+    EXPECT_THAT(generator.AddMetadata(metadata), Not(IsOk()));
   }
 }
 

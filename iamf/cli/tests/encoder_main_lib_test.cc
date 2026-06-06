@@ -11,12 +11,10 @@
  */
 #include "iamf/cli/encoder_main_lib.h"
 
-#include <cstdint>
 #include <filesystem>
 #include <string>
 
-// [internal] Placeholder for get runfiles header.
-#include "absl/log/log.h"
+#include "absl/log/absl_log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
@@ -29,12 +27,16 @@
 #include "iamf/cli/proto/test_vector_metadata.pb.h"
 #include "iamf/cli/proto/user_metadata.pb.h"
 #include "iamf/cli/tests/cli_test_utils.h"
+#include "iamf/cli/tests/portable/get_test_path.h"
 #include "src/google/protobuf/text_format.h"
 
 namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::testing::Not;
+
+constexpr absl::string_view kTestdataPath = "iamf/cli/testdata/";
 constexpr absl::string_view kIgnoredOutputPath = "";
 constexpr absl::string_view kTest000005ExpectedWavFilename =
     "test_000005_rendered_id_42_sub_mix_0_layout_0.wav";
@@ -72,18 +74,16 @@ void AddCodecConfig(iamf_tools_cli_proto::UserMetadata& user_metadata) {
 void ParseTestVectorAssertSuccess(
     absl::string_view textproto_filename, std::string& wav_directory,
     iamf_tools_cli_proto::UserMetadata& user_metadata) {
-  const std::filesystem::path test_data_path =
-      (std::filesystem::current_path() / std::string("iamf/cli/testdata"));
-
-  wav_directory = test_data_path.string();
+  wav_directory = GetRunfilesPath(kTestdataPath);
   // Get and parse the textproto to test.
-  const auto user_metadata_filename = test_data_path / textproto_filename;
-  ParseUserMetadataAssertSuccess(user_metadata_filename.string(),
-                                 user_metadata);
+  const std::string user_metadata_filename =
+      GetRunfilesFile(kTestdataPath, textproto_filename);
+  ParseUserMetadataAssertSuccess(user_metadata_filename, user_metadata);
 }
 
 TEST(EncoderMainLibTest, EmptyUserMetadataTestMainFails) {
-  EXPECT_FALSE(TestMain(iamf_tools_cli_proto::UserMetadata(), "", "").ok());
+  EXPECT_THAT(TestMain(iamf_tools_cli_proto::UserMetadata(), "", ""),
+              Not(IsOk()));
 }
 
 TEST(EncoderMainLibTest, IaSequenceHeaderOnly) {
@@ -92,8 +92,8 @@ TEST(EncoderMainLibTest, IaSequenceHeaderOnly) {
   // `partition_mix_gain_parameter_blocks` is left true (the default value).
   iamf_tools_cli_proto::UserMetadata user_metadata;
   AddIaSequenceHeader(user_metadata);
-  EXPECT_FALSE(
-      TestMain(user_metadata, "", std::string(kIgnoredOutputPath)).ok());
+  EXPECT_THAT(TestMain(user_metadata, "", std::string(kIgnoredOutputPath)),
+              Not(IsOk()));
 
   // After setting `partition_mix_gain_parameter_blocks` to false, `TestMain()`
   // will succeed.
@@ -113,7 +113,7 @@ TEST(EncoderMainLibTest, IaSequenceHeaderAndCodecConfigSucceeds) {
               IsOk());
 }
 
-TEST(EncoderMainLibTest, ConfigureOutputWavFileBitDepthOverrideSucceeds) {
+TEST(EncoderMainLibTest, ConfigureOutputRenderedFileFormatSucceeds) {
   // Initialize prerequisites.
   iamf_tools_cli_proto::UserMetadata user_metadata;
   AddIaSequenceHeader(user_metadata);
@@ -121,57 +121,11 @@ TEST(EncoderMainLibTest, ConfigureOutputWavFileBitDepthOverrideSucceeds) {
       ->set_partition_mix_gain_parameter_blocks(false);
 
   // Configure a reasonable bit-depth to output to.
-  user_metadata.mutable_test_vector_metadata()
-      ->set_output_wav_file_bit_depth_override(16);
-
-  EXPECT_THAT(TestMain(user_metadata, "", std::string(kIgnoredOutputPath)),
-              IsOk());
-}
-
-TEST(EncoderMainLibTest, ConfigureOutputWavFileBitDepthOverrideHighSucceeds) {
-  // Initialize prerequisites.
-  iamf_tools_cli_proto::UserMetadata user_metadata;
-  AddIaSequenceHeader(user_metadata);
-  user_metadata.mutable_test_vector_metadata()
-      ->set_partition_mix_gain_parameter_blocks(false);
-
-  const uint32_t kBitDepthTooHigh = 256;
-  user_metadata.mutable_test_vector_metadata()
-      ->set_output_wav_file_bit_depth_override(kBitDepthTooHigh);
-
-  // If wav writing was enabled then the configuration would be clamped to a
-  // 32-bit file.
-  EXPECT_THAT(TestMain(user_metadata, "", std::string(kIgnoredOutputPath)),
-              IsOk());
-}
-
-TEST(EncoderMainLibTest,
-     OutputRenderedFileFormatTakesPrecedenceOverDeprecatedOverrideBitDepth) {
-  std::string wav_directory;
-  iamf_tools_cli_proto::UserMetadata user_metadata;
-  ParseTestVectorAssertSuccess("test_000005.textproto", wav_directory,
-                               user_metadata);
-  const auto output_iamf_directory = GetAndCreateOutputDirectory("");
-  // Update controls to override the bit-depth with the deprecated
-  // `output_wav_file_bit_depth_override`.
-  constexpr uint32_t kDeprecatedOverrideBitDepth = 32;
-  user_metadata.mutable_test_vector_metadata()
-      ->set_output_wav_file_bit_depth_override(kDeprecatedOverrideBitDepth);
-  // `output_rendered_file_format` should take precedence over the deprecated
-  // field.
-  const auto kExpectedBitDepth = 24;
   user_metadata.mutable_encoder_control_metadata()
-      ->set_output_rendered_file_format(
-          OUTPUT_FORMAT_WAV_BIT_DEPTH_TWENTY_FOUR);
+      ->set_output_rendered_file_format(OUTPUT_FORMAT_WAV_BIT_DEPTH_SIXTEEN);
 
-  EXPECT_THAT(TestMain(user_metadata, wav_directory, output_iamf_directory),
+  EXPECT_THAT(TestMain(user_metadata, "", std::string(kIgnoredOutputPath)),
               IsOk());
-
-  const auto expected_wav_path = std::filesystem::path(output_iamf_directory) /
-                                 kTest000005ExpectedWavFilename;
-  EXPECT_TRUE(std::filesystem::exists(expected_wav_path));
-  const auto wav_reader = CreateWavReaderExpectOk(expected_wav_path.string());
-  EXPECT_EQ(wav_reader.bit_depth(), kExpectedBitDepth);
 }
 
 TEST(EncoderMainLibTest, OutputRenderedFileFormatCanUseAutomaticBitDepth) {
@@ -181,8 +135,6 @@ TEST(EncoderMainLibTest, OutputRenderedFileFormatCanUseAutomaticBitDepth) {
                                user_metadata);
   const auto output_iamf_directory = GetAndCreateOutputDirectory("");
   // Update controls to write out a wav file with automatic bit-depth.
-  user_metadata.mutable_test_vector_metadata()
-      ->clear_output_wav_file_bit_depth_override();
   user_metadata.mutable_encoder_control_metadata()
       ->set_output_rendered_file_format(OUTPUT_FORMAT_WAV_BIT_DEPTH_AUTOMATIC);
 
@@ -204,8 +156,6 @@ TEST(EncoderMainLibTest, OutputRenderedFileFormatCanOverrideBitDepth) {
                                user_metadata);
   const auto output_iamf_directory = GetAndCreateOutputDirectory("");
   // Update controls to write out a wav file with a specific bit-depth.
-  user_metadata.mutable_test_vector_metadata()
-      ->clear_output_wav_file_bit_depth_override();
   constexpr int kExpectedOverriddenBitDepth = 24;
   user_metadata.mutable_encoder_control_metadata()
       ->set_output_rendered_file_format(
@@ -229,8 +179,6 @@ TEST(EncoderMainLibTest, OutputRenderedFileFormatCanDisableWavFileOutput) {
                                user_metadata);
   const auto output_iamf_directory = GetAndCreateOutputDirectory("");
   // Update controls to disable writing a wav file.
-  user_metadata.mutable_test_vector_metadata()
-      ->clear_output_wav_file_bit_depth_override();
   user_metadata.mutable_encoder_control_metadata()
       ->set_output_rendered_file_format(
           iamf_tools_cli_proto::OUTPUT_FORMAT_NONE);
@@ -305,7 +253,10 @@ TEST_P(TestVector, ValidateTestSuite) {
   // these change over time.
   user_metadata.mutable_test_vector_metadata()->set_validate_user_loudness(
       false);
-  LOG(INFO) << "Testing with " << textproto_filename;
+  // Skip wav writing entirely.
+  user_metadata.mutable_encoder_control_metadata()
+      ->set_output_rendered_file_format(OUTPUT_FORMAT_NONE);
+  ABSL_LOG(INFO) << "Testing with " << textproto_filename;
   const absl::Status result = iamf_tools::TestMain(
       user_metadata, wav_directory, std::string(kIgnoredOutputPath));
 
@@ -313,7 +264,7 @@ TEST_P(TestVector, ValidateTestSuite) {
   if (user_metadata.test_vector_metadata().is_valid()) {
     EXPECT_THAT(result, IsOk()) << "File= " << textproto_filename;
   } else {
-    EXPECT_FALSE(result.ok()) << " File= " << textproto_filename;
+    EXPECT_THAT(result, Not(IsOk())) << " File= " << textproto_filename;
   }
 }
 
@@ -504,6 +455,9 @@ INSTANTIATE_TEST_SUITE_P(ToaMonoFLAC, TestVector,
 INSTANTIATE_TEST_SUITE_P(FrameAlignedAAC, TestVector,
                          testing::Values("test_000076.textproto"));
 
+INSTANTIATE_TEST_SUITE_P(ReservedObuAfterDescriptorObus, TestVector,
+                         testing::Values("test_000077.textproto"));
+
 INSTANTIATE_TEST_SUITE_P(RedundantIASequenceHeaderAfter, TestVector,
                          testing::Values("test_000078.textproto"));
 
@@ -517,8 +471,8 @@ INSTANTIATE_TEST_SUITE_P(AppliedDefaultWNonzero, TestVector,
 INSTANTIATE_TEST_SUITE_P(IgnoredDefaultWNonzero, TestVector,
                          testing::Values("test_000082.textproto"));
 
-INSTANTIATE_TEST_SUITE_P(FoaMonoLPCMHeadphonesRenderingMode1, TestVector,
-                         testing::Values("test_000083.textproto"));
+INSTANTIATE_TEST_SUITE_P(FoaMonoLPCMHeadphonesRenderingModeBinauralWorldLocked,
+                         TestVector, testing::Values("test_000083.textproto"));
 
 INSTANTIATE_TEST_SUITE_P(FLACInvalidRollDistance, TestVector,
                          testing::Values("test_000084.textproto"));
@@ -535,8 +489,9 @@ INSTANTIATE_TEST_SUITE_P(StereoAndTwoLayer_5_1, TestVector,
 INSTANTIATE_TEST_SUITE_P(ParamDefinitionMode0ExplicitSubblockDurations,
                          TestVector, testing::Values("test_000088.textproto"));
 
-INSTANTIATE_TEST_SUITE_P(Scalable7_1_4HeadphonesRenderingMode1, TestVector,
-                         testing::Values("test_000089.textproto"));
+INSTANTIATE_TEST_SUITE_P(
+    Scalable7_1_4HeadphonesRenderingModeBinauralWorldLocked, TestVector,
+    testing::Values("test_000089.textproto"));
 
 INSTANTIATE_TEST_SUITE_P(NonFrameAlignedAAC, TestVector,
                          testing::Values("test_000090.textproto"));
@@ -996,6 +951,365 @@ INSTANTIATE_TEST_SUITE_P(InvalidWithMoreThanTwentyEightChannels, TestVector,
 
 INSTANTIATE_TEST_SUITE_P(BaseEnhancedProfileWithTemporalUnitObus, TestVector,
                          testing::Values("test_000712.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoPolarObject, TestVector,
+                         testing::Values("test_000800.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart8Object, TestVector,
+                         testing::Values("test_000801.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart8ObjectWithLoudness3_1_2,
+                         TestVector, testing::Values("test_000802.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedPolarObjects, TestVector,
+                         testing::Values("test_000803.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedCart8Objects, TestVector,
+                         testing::Values("test_000804.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedCart16Objects, TestVector,
+                         testing::Values("test_000805.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualPolarObject, TestVector,
+                         testing::Values("test_000806.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualCart8Object, TestVector,
+                         testing::Values("test_000807.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualCart16Object, TestVector,
+                         testing::Values("test_000808.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualPolarObjectMultipleAudioElements,
+                         TestVector, testing::Values("test_000809.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualCart8ObjectMultipleAudioElements,
+                         TestVector, testing::Values("test_000810.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualCart16ObjectMultipleAudioElements,
+                         TestVector, testing::Values("test_000811.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoPolarAndMonoCart8Object, TestVector,
+                         testing::Values("test_000812.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoPolarAndMonoCart16Object, TestVector,
+                         testing::Values("test_000813.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart8AndMonoCart16Object, TestVector,
+                         testing::Values("test_000814.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualPolarAndDualCart8Object, TestVector,
+                         testing::Values("test_000815.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualPolarAndDualCart16Object, TestVector,
+                         testing::Values("test_000816.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedDualCart8AndDualCart16Object, TestVector,
+                         testing::Values("test_000817.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoPolarAndDualPolarObject, TestVector,
+                         testing::Values("test_000818.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoPolarAndDualCart8Object, TestVector,
+                         testing::Values("test_000819.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoPolarAndDualCart16Object, TestVector,
+                         testing::Values("test_000820.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart8AndDualPolarObject, TestVector,
+                         testing::Values("test_000821.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart8AndDualCart8Object, TestVector,
+                         testing::Values("test_000822.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart8AndDualCart16Object, TestVector,
+                         testing::Values("test_000823.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart16AndDualPolarObject, TestVector,
+                         testing::Values("test_000824.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart16AndDualCart8Object, TestVector,
+                         testing::Values("test_000825.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMonoCart16AndDualCart16Object, TestVector,
+                         testing::Values("test_000826.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvanced7_1_5_4Ch, TestVector,
+                         testing::Values("test_000827.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedLfePair, TestVector,
+                         testing::Values("test_000828.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedBottom3ch, TestVector,
+                         testing::Values("test_000829.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedBottom4ch, TestVector,
+                         testing::Values("test_000830.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedTop1ch, TestVector,
+                         testing::Values("test_000831.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedTop5ch, TestVector,
+                         testing::Values("test_000832.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvanced7_1_5_4ChAndStereo, TestVector,
+                         testing::Values("test_000833.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedLfePairAnd3_1_2, TestVector,
+                         testing::Values("test_000834.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedBottom3chAnd5_1, TestVector,
+                         testing::Values("test_000835.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedBottom4chAnd5_1_2, TestVector,
+                         testing::Values("test_000836.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedTop1chAnd9_1_6, TestVector,
+                         testing::Values("test_000837.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedTop5chAnd7_1_4, TestVector,
+                         testing::Values("test_000838.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvanced7_1_5_4ChAnd0oa, TestVector,
+                         testing::Values("test_000839.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedLFEPairAnd1oa, TestVector,
+                         testing::Values("test_000840.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedBottom3ChAnd2oa, TestVector,
+                         testing::Values("test_000841.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedBottom4ChAnd2oa, TestVector,
+                         testing::Values("test_000842.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedTop1ChAnd3oa, TestVector,
+                         testing::Values("test_000843.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedTop5ChAnd2oa, TestVector,
+                         testing::Values("test_000844.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedTwoLpcmCodecConfigs, TestVector,
+                         testing::Values("test_000845.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedOpusAndLpcmCodecConfig, TestVector,
+                         testing::Values("test_000846.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedFlacAndLpcmCodecConfig, TestVector,
+                         testing::Values("test_000847.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedAacAndLpcmCodecConfig, TestVector,
+                         testing::Values("test_000848.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedMetadataObu, TestVector,
+                         testing::Values("test_000849.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    BaseAdvancedKeyFramesParameterBlockSpansAndParameterBlockGaps, TestVector,
+    testing::Values("test_000850.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedPreferredBinauralRenderer, TestVector,
+                         testing::Values("test_000851.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedPreferredLoudspeakerRenderer, TestVector,
+                         testing::Values("test_000852.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedElementGainOffsetConfigValueType,
+                         TestVector, testing::Values("test_000853.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedElementGainOffsetConfigRangeType,
+                         TestVector, testing::Values("test_000854.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(BaseAdvancedLiveLoudnessInfoType, TestVector,
+                         testing::Values("test_000855.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1Mono_AndFourObjects, TestVector,
+                         testing::Values("test_000900.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1Stereo_AndFourObjects, TestVector,
+                         testing::Values("test_000901.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced13_1_2_AndFourObjects, TestVector,
+                         testing::Values("test_000902.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced15_1_AndFourObjects, TestVector,
+                         testing::Values("test_000903.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced15_1_2_AndFourObjects, TestVector,
+                         testing::Values("test_000904.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced15_1_4_AndFourObjects, TestVector,
+                         testing::Values("test_000905.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced17_1_AndFourObjects, TestVector,
+                         testing::Values("test_000906.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced17_1_2_AndTwoDualPolarObjects, TestVector,
+                         testing::Values("test_000907.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced17_1_4_AndTwoDualPolarObjects, TestVector,
+                         testing::Values("test_000908.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced13_0_AndTwoDualPolarObjects, TestVector,
+                         testing::Values("test_000909.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1Top4ch_AndTwoDualPolarObjects, TestVector,
+                         testing::Values("test_000910.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1Top6ch_AndTwoDualPolarObjects, TestVector,
+                         testing::Values("test_000911.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1LFE_AndTwoDualPolarObjects, TestVector,
+                         testing::Values("test_000912.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1StereoS_AndTwoDualPolarObjects, TestVector,
+                         testing::Values("test_000913.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1StereoSS_AndOneDualPolarAndTwoMonoPolarObjects, TestVector,
+    testing::Values("test_000914.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1StereoRS_AndOneDualPolarAndTwoMonoPolarObjects, TestVector,
+    testing::Values("test_000915.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1StereoTF_AndOneDualPolarAndTwoMonoPolarObjects, TestVector,
+    testing::Values("test_000916.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1StereoTB_AndOneDualPolarAndTwoMonoPolarObjects, TestVector,
+    testing::Values("test_000917.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1StereoF_AndOneDualPolarAndTwoMonoPolarObjects,
+                         TestVector, testing::Values("test_000918.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1StereoSi_AndOneDualPolarAndTwoMonoPolarObjects, TestVector,
+    testing::Values("test_000919.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1_ZerothOrderAmbisonicsAndFourMonoPolarObjects,
+                         TestVector, testing::Values("test_000920.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1_FirstOrderAmbisonicsAndFourMonoPolarObjects,
+                         TestVector, testing::Values("test_000921.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1_ZerothOrderAmbisonicsAndTwoDualPolarObjects,
+                         TestVector, testing::Values("test_000922.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced1_FirstOrderAmbisonicsAndTwoDualPolarObjects,
+                         TestVector, testing::Values("test_000923.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_TpSiAndZerothOrderAmbisonicsAndFourMonoPolarObjects, TestVector,
+    testing::Values("test_000924.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_LFEPairAndZerothOrderAmbisonicsAndFourMonoPolarObjects,
+    TestVector, testing::Values("test_000925.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_Bottom3ChAndZerothOrderAmbisonicsAndFourMonoPolarObjects,
+    TestVector, testing::Values("test_000926.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_Bottom4ChAndFirstOrderAmbisonicsAndFourMonoPolarObjects,
+    TestVector, testing::Values("test_000927.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_Top1ChAndFirstOrderAmbisonicsAndTwoDualPolarObjects, TestVector,
+    testing::Values("test_000928.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_Top5ChAndFirstOrderAmbisonicsAndTwoDualPolarObjects, TestVector,
+    testing::Values("test_000929.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_StereoAnd2OAAndTwoDualPolarObjectsAndLoudspeakerLoudness,
+    TestVector, testing::Values("test_000930.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced1_StereoAnd2OAAndTwoDualPolarObjectsAndBinauralLoudness, TestVector,
+    testing::Values("test_000931.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced29_1_6_AndFourObjects, TestVector,
+                         testing::Values("test_001000.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced27_1_5_4_AndThreeObjects, TestVector,
+                         testing::Values("test_001001.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2_10_2_9_3AndObjects, TestVector,
+                         testing::Values("test_001002.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(AAdvanced2_ThirdOrderAmbisonicsAndObjects, TestVector,
+                         testing::Values("test_001003.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced2_TwentyEightChannelsWithFourthOrderAmbisonicsAndObjects,
+    TestVector, testing::Values("test_001004.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2_ThirdOrderAmbisonicsAndTwoDualPolarObjects,
+                         TestVector, testing::Values("test_001005.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced2_FourthOrderAmbisonicsAndMonoAndDualPolarObjects, TestVector,
+    testing::Values("test_001006.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2_9_1_6_ZerothOrderAmbisonicsAndMonoObjects,
+                         TestVector, testing::Values("test_001007.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2_7_1_5_4_FirstOrderAmbisonicsAndMonoObjects,
+                         TestVector, testing::Values("test_001008.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2_7_1_4_SecondOrderAmbisonicsAndMonoObjects,
+                         TestVector, testing::Values("test_001009.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced2StereoThirdOrderAmbisonicsDualObjectsAnd7_1_5_4Layout, TestVector,
+    testing::Values("test_001010.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced2StereoThirdOrderAmbisonicsDualObjectsAnd10_2_9_3Layout, TestVector,
+    testing::Values("test_001011.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2TwentyEightMonoPolarObjects, TestVector,
+                         testing::Values("test_001012.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced210_2_9_3WithBinauralOutput, TestVector,
+                         testing::Values("test_001013.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced_10_2_9_3AndMono, TestVector,
+                         testing::Values("test_001014.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced_10_2_9_3AndStereo, TestVector,
+                         testing::Values("test_001015.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2TwentyEightChannelsWith10_2_9_3AndTop4Ch,
+                         TestVector, testing::Values("test_001016.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced2TwentyEightChannelsWith10_2_9_3AndZerothOrderAmbisonics,
+    TestVector, testing::Values("test_001017.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(Advanced2TwentyEightChannelsWith10_2_9_3AndFoa,
+                         TestVector, testing::Values("test_001018.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Advanced2TwentyEightChannelsWith10_2_9_3AndFirstOrderAmbisonics, TestVector,
+    testing::Values("test_001019.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(RendererHeadLockedStereoToBinaural, TestVector,
+                         testing::Values("test_001100.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    RendererWorldLockedStereoToBinauralUsingDirectFilterProfile, TestVector,
+    testing::Values("test_001101.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    RendererWorldLockedStereoToBinauralUsingAmbientFilterProfile, TestVector,
+    testing::Values("test_001102.textproto"));
+
+INSTANTIATE_TEST_SUITE_P(
+    RendererWorldLockedStereoToBinauralUsingReverberantFilterProfile,
+    TestVector, testing::Values("test_001103.textproto"));
 
 // TODO(b/308385831): Add more tests.
 
