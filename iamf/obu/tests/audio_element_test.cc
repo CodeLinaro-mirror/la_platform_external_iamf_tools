@@ -35,6 +35,7 @@
 #include "iamf/obu/param_definitions/extended_param_definition.h"
 #include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/tests/obu_test_base.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -56,21 +57,16 @@ constexpr uint8_t kParameterDefinitionDemixingAsUint8 =
 
 DemixingParamDefinition CreateDemixingInfoParamDefinition(
     DemixingInfoParameterData::DMixPMode dmixp_mode) {
-  DemixingParamDefinition param_definition;
-  param_definition.parameter_id_ = 4;
-  param_definition.parameter_rate_ = 5;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  param_definition.reserved_ = 0;
-  param_definition.duration_ = 64;
-  param_definition.constant_subblock_duration_ = 64;
+  DemixingParamDefinition param_definition(
+      MakeOneSubblockParamDefinitionBaseArgs(
+          /*parameter_id=*/4, /*parameter_rate=*/5,
+          /*duration=*/64));
   param_definition.default_demixing_info_parameter_data_.dmixp_mode =
       dmixp_mode;
   param_definition.default_demixing_info_parameter_data_.default_w = 0;
   param_definition.default_demixing_info_parameter_data_.reserved = 0;
   param_definition.default_demixing_info_parameter_data_
       .reserved_for_future_use = 0;
-  param_definition.InitializeSubblockDurations(1);
   return param_definition;
 }
 
@@ -195,6 +191,15 @@ TEST(CreateScalableAudioElementObu, FailsWithInvalidNumSubstreams) {
   EXPECT_THAT(obu, Not(IsOk()));
 }
 
+TEST(CreateScalableAudioElementObu, FailsWithDuplicateSubstreamIds) {
+  CommonAudioElementArgs common_args = CreateScalableAudioElementArgs();
+  common_args.substream_ids = {3, 3};
+
+  EXPECT_THAT(CreateScalableAudioElementObu(
+                  common_args, GetOneLayerStereoScalableChannelLayout()),
+              Not(IsOk()));
+}
+
 TEST(ValidateAndWriteObu, SerializesOneLayerStereoScalableChannelLayout) {
   auto obu =
       CreateScalableAudioElementObu(CreateScalableAudioElementArgs(),
@@ -242,7 +247,8 @@ TEST(ValidateAndWriteObu, WritesParamDefinitionExtensionZero) {
   common_args.audio_element_params.clear();
   common_args.audio_element_params.emplace_back(
       AudioElementParam{ExtendedParamDefinition{
-          ParamDefinition::kParameterDefinitionReservedStart}});
+          ParamDefinition::kParameterDefinitionReservedStart,
+          ParamDefinition::BaseArgs{}}});
   constexpr auto kExpectedHeader =
       std::to_array<uint8_t>({kObuIaAudioElement << 3, 15});
 
@@ -290,9 +296,9 @@ TEST(ValidateAndWriteObu, WritesParamDefinitionExtensionZero) {
 TEST(ValidateAndWriteObu, WritesMaxParamDefinitionType) {
   CommonAudioElementArgs common_args = CreateScalableAudioElementArgs();
   common_args.audio_element_params.clear();
-  common_args.audio_element_params.emplace_back(
-      AudioElementParam{ExtendedParamDefinition{
-          ParamDefinition::kParameterDefinitionReservedEnd}});
+  common_args.audio_element_params.emplace_back(AudioElementParam{
+      ExtendedParamDefinition{ParamDefinition::kParameterDefinitionReservedEnd,
+                              ParamDefinition::BaseArgs{}}});
   constexpr auto kExpectedHeader =
       std::to_array<uint8_t>({kObuIaAudioElement << 3, 19});
   const auto kExpectedPayload = std::to_array<uint8_t>(
@@ -339,7 +345,8 @@ TEST(ValidateAndWriteObu, WritesMaxParamDefinitionType) {
 TEST(ValidateAndWriteObu, WritesParamDefinitionExtensionNonZero) {
   CommonAudioElementArgs common_args = CreateScalableAudioElementArgs();
   ExtendedParamDefinition param_definition(
-      ParamDefinition::kParameterDefinitionReservedStart);
+      ParamDefinition::kParameterDefinitionReservedStart,
+      ParamDefinition::BaseArgs{});
   param_definition.param_definition_bytes_ = {'e', 'x', 't', 'r', 'a'};
   common_args.audio_element_params.clear();
   common_args.audio_element_params.emplace_back(
@@ -1323,10 +1330,12 @@ TEST(ValidateAndWriteObu,
   const auto kDuplicateParameterDefinition =
       ParamDefinition::kParameterDefinitionReservedStart;
 
-  common_args.audio_element_params.emplace_back(AudioElementParam{
-      ExtendedParamDefinition(kDuplicateParameterDefinition)});
-  common_args.audio_element_params.emplace_back(AudioElementParam{
-      ExtendedParamDefinition(kDuplicateParameterDefinition)});
+  common_args.audio_element_params.emplace_back(
+      AudioElementParam{ExtendedParamDefinition(kDuplicateParameterDefinition,
+                                                ParamDefinition::BaseArgs{})});
+  common_args.audio_element_params.emplace_back(
+      AudioElementParam{ExtendedParamDefinition(kDuplicateParameterDefinition,
+                                                ParamDefinition::BaseArgs{})});
 
   auto obu = CreateScalableAudioElementObu(
       common_args, GetOneLayerStereoScalableChannelLayout());
@@ -1392,6 +1401,18 @@ TEST(CreateMonoAmbisonicsAudioElement, FailsWithInvalidChannelMapping) {
       common_args.header, common_args.audio_element_id, common_args.reserved,
       common_args.codec_config_id, common_args.substream_ids,
       kInvalidChannelMapping);
+}
+
+TEST(CreateMonoAmbisonicsAudioElement, FailsWithDuplicateSubstreamIds) {
+  auto common_args = CreateAmbisonicsArgs();
+  common_args.substream_ids = {3, 3};
+  constexpr std::array<uint8_t, 2> kChannelMapping = {0, 1};
+
+  EXPECT_THAT(AudioElementObu::CreateForMonoAmbisonics(
+                  common_args.header, common_args.audio_element_id,
+                  common_args.reserved, common_args.codec_config_id,
+                  common_args.substream_ids, kChannelMapping),
+              Not(IsOk()));
 }
 
 absl::StatusOr<AudioElementObu> CreateMonoAmbisonicsAudioElement(
@@ -1536,6 +1557,20 @@ absl::StatusOr<AudioElementObu> CreateProjectionAmbisonicsAudioElement(
   return obu;
 }
 
+TEST(CreateProjectionAmbisonicsAudioElement, FailsWithDuplicateSubstreamIds) {
+  auto common_args = CreateAmbisonicsArgs();
+  common_args.substream_ids = {3, 3};
+  constexpr uint8_t kOutputChannelCount = 1;
+  constexpr uint8_t kCoupledSubstreamCount = 0;
+
+  EXPECT_THAT(AudioElementObu::CreateForProjectionAmbisonics(
+                  common_args.header, common_args.audio_element_id,
+                  common_args.reserved, common_args.codec_config_id,
+                  common_args.substream_ids, kOutputChannelCount,
+                  kCoupledSubstreamCount, {1}),
+              Not(IsOk()));
+}
+
 TEST(ValidateAndWriteObu, WritesAmbisonicsProjection) {
   constexpr uint8_t kOutputChannelCount = 1;
   constexpr uint8_t kCoupledSubstreamCount = 0;
@@ -1674,6 +1709,14 @@ absl::StatusOr<AudioElementObu> CreateExtensionConfigAudioElement(
     obu->audio_element_params_.push_back(param);
   }
   return obu;
+}
+
+TEST(CreateExtensionConfigAudioElement, FailsWithDuplicateSubstreamIds) {
+  CommonAudioElementArgs common_args = CreateExtensionConfigAudioElementArgs(
+      AudioElementObu::kAudioElementBeginReserved);
+  common_args.substream_ids = {3, 3};
+
+  EXPECT_THAT(CreateExtensionConfigAudioElement(common_args, {}), Not(IsOk()));
 }
 
 TEST(ValidateAndWriteObu, WriteExtensionConfigSizeZero) {
@@ -1902,6 +1945,37 @@ TEST(CreateFromBuffer, InvalidWhenPayloadIsEmpty) {
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(MakeConstSpan(source));
   ObuHeader header;
   EXPECT_THAT(AudioElementObu::CreateFromBuffer(header, 0, *buffer),
+              Not(IsOk()));
+}
+
+TEST(CreateFromBuffer, FailsWithDuplicateSubstreamIds) {
+  constexpr auto kMonoConfigWithDuplicateSubstreamIds = std::to_array<uint8_t>({
+      // `audio_element_id`.
+      1,
+      // `audio_element_type (3), reserved (5).
+      AudioElementObu::kAudioElementSceneBased << 5,  // Req. for Ambisonics.
+      // `codec_config_id`.
+      2,
+      // `num_substreams`.
+      4,
+      // `audio_substream_ids` with duplicates.
+      3, 3, 5, 6,
+      // `num_parameters`.
+      0,
+      // `AmbisonicsMonoConfig`.
+      static_cast<uint8_t>(
+          AmbisonicsConfig::AmbisonicsMode::kAmbisonicsModeMono),
+      4,          // `output_channel_count`
+      4,          // `substream_count`
+      0, 1, 2, 3  // `channel_mapping`, one per `output_channel_count`.
+
+  });
+  auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
+      MakeConstSpan(kMonoConfigWithDuplicateSubstreamIds));
+  ObuHeader header;
+
+  EXPECT_THAT(AudioElementObu::CreateFromBuffer(
+                  header, kMonoConfigWithDuplicateSubstreamIds.size(), *buffer),
               Not(IsOk()));
 }
 

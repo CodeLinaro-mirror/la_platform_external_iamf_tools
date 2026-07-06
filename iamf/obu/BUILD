@@ -1,6 +1,9 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
-package(default_visibility = ["//iamf:__subpackages__"])
+package(default_visibility = [
+    "//iamf:__subpackages__",
+    "//validation:__subpackages__",
+])
 
 # keep-sorted start block=yes prefix_order=cc_library newline_separated=yes
 cc_library(
@@ -61,7 +64,6 @@ cc_library(
         "//iamf/obu/param_definitions:extended_param_definition",
         "//iamf/obu/param_definitions:param_definition_base",
         "//iamf/obu/param_definitions:recon_gain_param_definition",
-        "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
@@ -251,6 +253,7 @@ cc_library(
         "//iamf/common/utils:numeric_utils",
         "//iamf/common/utils:validation_utils",
         "//iamf/obu/param_definitions:mix_gain_param_definition",
+        "//iamf/obu/param_definitions:param_definition_base",
         "@abseil-cpp//absl/base:no_destructor",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log:absl_check",
@@ -313,15 +316,15 @@ cc_library(
         "//iamf/common:read_bit_buffer",
         "//iamf/common:write_bit_buffer",
         "//iamf/common/utils:macros",
-        "//iamf/common/utils:numeric_utils",
         "//iamf/common/utils:obu_util",
+        "//iamf/common/utils:validation_utils",
         "//iamf/obu/param_definitions:param_definition_base",
+        "//iamf/obu/param_definitions:subblock_schedule",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/memory",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
-        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -348,6 +351,7 @@ cc_library(
         "//iamf/common/utils:validation_utils",
         "@abseil-cpp//absl/base:no_destructor",
         "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/functional:overload",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",

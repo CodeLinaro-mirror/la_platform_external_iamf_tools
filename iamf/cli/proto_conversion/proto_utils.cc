@@ -24,6 +24,7 @@
 #include "absl/strings/string_view.h"
 #include "iamf/cli/proto/obu_header.pb.h"
 #include "iamf/cli/proto/param_definitions.pb.h"
+#include "iamf/cli/proto/parameter_block.pb.h"
 #include "iamf/cli/proto/parameter_data.pb.h"
 #include "iamf/cli/proto/types.pb.h"
 #include "iamf/cli/proto_conversion/lookup_tables.h"
@@ -35,6 +36,7 @@
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/subblock_schedule.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -57,37 +59,43 @@ absl::StatusOr<QFormatOrFloatingPoint> ProtoToQFormatOrFloatingPoint(
   }
 }
 
-absl::Status CopyParamDefinition(
-    const iamf_tools_cli_proto::ParamDefinition& input_param_definition,
-    ParamDefinition& param_definition) {
-  param_definition.parameter_id_ = input_param_definition.parameter_id();
-  param_definition.parameter_rate_ = input_param_definition.parameter_rate();
+absl::StatusOr<ParamDefinition::BaseArgs> GetParamDefinitionBaseArgs(
+    const iamf_tools_cli_proto::ParamDefinition& input_param_definition) {
+  ParamDefinition::BaseArgs args{
+      .parameter_id = input_param_definition.parameter_id(),
+      .parameter_rate = input_param_definition.parameter_rate(),
+  };
 
-  param_definition.param_definition_mode_ =
-      static_cast<ParamDefinition::ParamDefinitionMode>(
-          input_param_definition.param_definition_mode());
   RETURN_IF_NOT_OK(StaticCastIfInRange<uint32_t, uint8_t>(
       "ParamDefinition.reserved", input_param_definition.reserved(),
-      param_definition.reserved_));
-  param_definition.duration_ = input_param_definition.duration();
-  param_definition.constant_subblock_duration_ =
-      input_param_definition.constant_subblock_duration();
+      args.reserved));
 
+  const auto mode = static_cast<ParamDefinition::ParamDefinitionMode>(
+      input_param_definition.param_definition_mode());
+
+  if (mode == ParamDefinition::kModeScheduleInParameterBlock) {
+    args.schedule = std::nullopt;
+    return args;
+  }
+
+  absl::StatusOr<SubblockSchedule> schedule;
   if (input_param_definition.constant_subblock_duration() != 0) {
-    // Nothing else to be done. Return.
-    return absl::OkStatus();
+    schedule = SubblockSchedule::CreateWithConstantSubblockDuration(
+        input_param_definition.duration(),
+        input_param_definition.constant_subblock_duration());
+  } else {
+    std::vector<DecodedUleb128> subblock_durations(
+        input_param_definition.subblock_durations().begin(),
+        input_param_definition.subblock_durations().end());
+    schedule = SubblockSchedule::CreateWithVariableSubblockDuration(
+        subblock_durations);
   }
 
-  // Infer the number of subblocks.
-  const auto num_subblocks = input_param_definition.subblock_durations_size();
-  param_definition.InitializeSubblockDurations(
-      static_cast<DecodedUleb128>(num_subblocks));
-  for (int i = 0; i < num_subblocks; ++i) {
-    RETURN_IF_NOT_OK(param_definition.SetSubblockDuration(
-        i, input_param_definition.subblock_durations(i)));
+  if (!schedule.ok()) {
+    return schedule.status();
   }
-
-  return absl::OkStatus();
+  args.schedule = *schedule;
+  return args;
 }
 
 ObuHeader GetHeaderFromMetadata(
@@ -166,6 +174,41 @@ std::unique_ptr<LebGenerator> CreateLebGenerator(
       ABSL_LOG(ERROR) << "Invalid generation mode: " << user_config.mode();
       return nullptr;
   }
+}
+
+absl::StatusOr<SubblockSchedule> CreateSubblockScheduleFromMetadata(
+    const iamf_tools_cli_proto::ParameterBlockObuMetadata&
+        parameter_block_metadata) {
+  if (parameter_block_metadata.constant_subblock_duration() != 0) {
+    auto schedule = SubblockSchedule::CreateWithConstantSubblockDuration(
+        parameter_block_metadata.duration(),
+        parameter_block_metadata.constant_subblock_duration());
+    if (!schedule.ok()) {
+      return schedule.status();
+    }
+    if (schedule->GetNumSubblocks() !=
+        parameter_block_metadata.subblocks_size()) {
+      return absl::InvalidArgumentError(
+          "Number of subblocks in metadata does not match constant subblock "
+          "duration and total duration");
+    }
+    return *schedule;
+  }
+
+  std::vector<DecodedUleb128> subblock_durations;
+  subblock_durations.reserve(parameter_block_metadata.subblocks_size());
+  for (int i = 0; i < parameter_block_metadata.subblocks_size(); ++i) {
+    subblock_durations.push_back(
+        parameter_block_metadata.subblocks(i).subblock_duration());
+  }
+  auto schedule =
+      SubblockSchedule::CreateWithVariableSubblockDuration(subblock_durations);
+  if (schedule.ok() &&
+      schedule->GetDuration() != parameter_block_metadata.duration()) {
+    return absl::InvalidArgumentError(
+        "Sum of subblock durations does not match parameter block duration");
+  }
+  return schedule;
 }
 
 }  // namespace iamf_tools

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
+#include "absl/log/absl_check.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -30,10 +31,10 @@
 #include "iamf/api/conversion/mix_presentation_conversion.h"
 #include "iamf/api/conversion/profile_conversion.h"
 #include "iamf/cli/obu_processor.h"
+#include "iamf/cli/sample_processing_utils.h"
 #include "iamf/common/read_bit_buffer.h"
 #include "iamf/common/utils/macros.h"
 #include "iamf/common/utils/numeric_utils.h"
-#include "iamf/common/utils/sample_processing_utils.h"
 #include "iamf/include/iamf_tools/iamf_tools_api_types.h"
 #include "iamf/obu/ia_sequence_header.h"
 #include "iamf/obu/mix_presentation.h"
@@ -233,7 +234,7 @@ IamfStatus DecodeOneTemporalUnit(
     rendered_samples = std::vector(rendered_samples_for_temporal_unit->begin(),
                                    rendered_samples_for_temporal_unit->end());
     if (channel_reorderer.has_value()) {
-      channel_reorderer->Reorder(rendered_samples);
+      ABSL_CHECK_OK(channel_reorderer->Reorder(rendered_samples));
     }
   }
   // Empty the buffer of the data that was processed thus far.

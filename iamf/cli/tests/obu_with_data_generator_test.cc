@@ -17,6 +17,7 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -45,6 +46,7 @@
 #include "iamf/obu/param_definitions/recon_gain_param_definition.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -52,6 +54,7 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
+using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
 using ::testing::Not;
@@ -122,6 +125,37 @@ TEST(GenerateAudioElementWithData, ValidAudioElementWithCodecConfig) {
                   .surround = 2, .lfe = 0, .height = 0, .bottom = 0}));
 }
 
+TEST(GenerateAudioElementWithData,
+     ValidEvenOrderAmbisonicsProjectionAudioElementWithCoupledSubstreams) {
+  int channel_count = 25;  // 4th order Ambisonics
+  int coupled_substream_count = 12;
+  int substream_count = 13;
+
+  std::vector<DecodedUleb128> substreams(substream_count, 0);
+  std::iota(substreams.begin(), substreams.end(), kFirstSubstreamId);
+
+  std::vector<int16_t> matrix(channel_count * channel_count, 0);
+
+  auto obu = AudioElementObu::CreateForProjectionAmbisonics(
+      ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kFirstCodecConfigId,
+      substreams, channel_count, coupled_substream_count, matrix);
+  ASSERT_THAT(obu, IsOk());
+
+  CodecConfigsById codec_config_obus;
+  AddOpusCodecConfigWithId(kFirstCodecConfigId, codec_config_obus);
+
+  auto audio_element_with_data =
+      ObuWithDataGenerator::GenerateAudioElementWithData(codec_config_obus,
+                                                         *obu);
+  EXPECT_THAT(audio_element_with_data, IsOk());
+
+  // Verify that the 13th substream (index 12, non-coupled) gets the correct
+  // ACN label (A24).
+  DecodedUleb128 non_coupled_substream_id = substreams[12];
+  EXPECT_THAT(audio_element_with_data->substream_id_to_labels,
+              Contains(Pair(non_coupled_substream_id, ElementsAre(kA24))));
+}
+
 TEST(GenerateAudioElementWithData, InvalidCodecConfigId) {
   auto obu = AudioElementObu::CreateForScalableChannelLayout(
       ObuHeader(), kFirstAudioElementId, /*reserved=*/0, kSecondCodecConfigId,
@@ -180,8 +214,7 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
 
   void AddDemixingAudioParam(DemixingInfoParameterData::DMixPMode dmixp_mode,
                              DecodedUleb128 parameter_id) {
-    DemixingParamDefinition param_definition;
-    FillCommonParamDefinition(parameter_id, param_definition);
+    DemixingParamDefinition param_definition(GetCommonBaseArgs(parameter_id));
 
     param_definition.default_demixing_info_parameter_data_.dmixp_mode =
         dmixp_mode;
@@ -191,9 +224,8 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
   }
 
   void AddReconGainAudioParam(DecodedUleb128 parameter_id) {
-    ReconGainParamDefinition param_definition =
-        ReconGainParamDefinition(kFirstAudioElementId);
-    FillCommonParamDefinition(parameter_id, param_definition);
+    ReconGainParamDefinition param_definition = ReconGainParamDefinition(
+        GetCommonBaseArgs(parameter_id), kFirstAudioElementId);
 
     AudioElementParam param = {.param_definition = param_definition};
     AddAudioParam(parameter_id, param_definition, std::move(param));
@@ -239,7 +271,7 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
         recon_gain_info_parameter_data->recon_gain_elements.push_back(
             ReconGainElement{.recon_gain_flag = 1,
                              .recon_gain = recon_gain_values_vector[i]});
-        parameter_block_obus.back()->subblocks_[0].param_data =
+        parameter_block_obus.back()->subblocks_[0] =
             std::move(recon_gain_info_parameter_data);
       }
       if (demixing_parameter_id.has_value()) {
@@ -254,7 +286,7 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
             std::make_unique<DemixingInfoParameterData>();
         demixing_parameter_data->dmixp_mode = dmixp_mode_vector[i];
         demixing_parameter_data->reserved = 0;
-        parameter_block_obus.back()->subblocks_[0].param_data =
+        parameter_block_obus.back()->subblocks_[0] =
             std::move(demixing_parameter_data);
       }
     }
@@ -390,14 +422,9 @@ class GenerateAudioFrameWithDataTest : public testing::Test {
   std::unique_ptr<ParametersManager> parameters_manager_;
 
  private:
-  void FillCommonParamDefinition(DecodedUleb128 parameter_id,
-                                 ParamDefinition& param_definition) {
-    param_definition.parameter_id_ = parameter_id;
-    param_definition.param_definition_mode_ =
-        ParamDefinition::kModeScheduleInParamDefinition;
-    param_definition.duration_ = 8;
-    param_definition.parameter_rate_ = 1;
-    param_definition.InitializeSubblockDurations(1);
+  ParamDefinition::BaseArgs GetCommonBaseArgs(DecodedUleb128 parameter_id) {
+    return MakeVariableSubblocksParamDefinitionBaseArgs(
+        parameter_id, /*parameter_rate=*/1, /*subblock_durations=*/{8});
   }
 
   void AddAudioParam(DecodedUleb128 parameter_id,
@@ -755,12 +782,9 @@ TEST(GenerateParameterBlockWithData, ValidParameterBlock) {
 
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       param_definition_variants;
-  DemixingParamDefinition param_definition;
-  param_definition.parameter_id_ = kFirstParameterId;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  param_definition.duration_ = static_cast<DecodedUleb128>(kDuration);
-  param_definition.parameter_rate_ = 1;
+  DemixingParamDefinition param_definition(
+      MakeOneSubblockParamDefinitionBaseArgs(
+          kFirstParameterId, /*parameter_rate=*/1, /*duration=*/kDuration));
   param_definition_variants.emplace(kFirstParameterId, param_definition);
   auto global_timing_module = GlobalTimingModule::Create(
       audio_elements_with_data, param_definition_variants);

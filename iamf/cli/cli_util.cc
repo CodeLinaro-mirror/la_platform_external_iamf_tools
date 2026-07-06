@@ -28,8 +28,8 @@
 #include "absl/strings/string_view.h"
 #include "iamf/cli/audio_element_with_data.h"
 #include "iamf/cli/descriptor_obus.h"
+#include "iamf/cli/sample_processing_utils.h"
 #include "iamf/common/utils/macros.h"
-#include "iamf/common/utils/sample_processing_utils.h"
 #include "iamf/common/utils/validation_utils.h"
 #include "iamf/obu/audio_element.h"
 #include "iamf/obu/mix_presentation.h"
@@ -49,7 +49,7 @@ absl::Status InsertParamDefinitionAndCheckEquivalence(
         param_definition_variants) {
   const auto parameter_id = std::visit(
       [](const auto& param_definition) {
-        return param_definition.parameter_id_;
+        return param_definition.GetParameterId();
       },
       param_definition_variant_to_insert);
   const auto [existing_param_definition_iter, inserted] =

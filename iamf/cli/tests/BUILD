@@ -15,9 +15,9 @@ cc_library(
     ],
     visibility = [
         "//iamf:__subpackages__",
+        "//validation:__subpackages__",
     ],
     deps = [
-        ":iamf_status_adl",
         "@googletest//:gtest",
         "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/container:flat_hash_map",
@@ -71,7 +71,6 @@ cc_library(
         "//iamf/obu/decoder_config:opus_decoder_config",
         "//iamf/obu/param_definitions:demixing_param_definition",
         "//iamf/obu/param_definitions:mix_gain_param_definition",
-        "//iamf/obu/param_definitions:param_definition_base",
         "//iamf/obu/param_definitions:recon_gain_param_definition",
         "//iamf/obu/tests:obu_test_utils",
         "@protobuf",
@@ -79,15 +78,19 @@ cc_library(
     ],
 )
 
-cc_library(
-    name = "iamf_status_adl",
-    testonly = True,
-    hdrs = ["iamf_status_adl.h"],
-    visibility = [
-        "//iamf:__subpackages__",
-    ],
+cc_test(
+    name = "ambisonics_mixer_test",
+    srcs = ["ambisonics_mixer_test.cc"],
     deps = [
-        "//iamf/include/iamf_tools:iamf_tools_api_types",
+        ":cli_test_utils",
+        "//iamf/cli:ambisonics_mixer",
+        "//iamf/obu:ambisonics_config",
+        "//iamf/obu:codec_config",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
+        "@libopus",
     ],
 )
 
@@ -189,6 +192,7 @@ cc_test(
         "//iamf/obu/param_definitions:param_definition_variant",
         "//iamf/obu/param_definitions:polar_param_definition",
         "//iamf/obu/param_definitions:recon_gain_param_definition",
+        "//iamf/obu/tests:obu_test_utils",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status",
@@ -230,6 +234,7 @@ cc_test(
         "//iamf/cli:channel_label",
         "//iamf/cli:demixing_module",
         "//iamf/cli:descriptor_obus",
+        "//iamf/cli:labeled_frame",
         "//iamf/cli:substream_frames",
         "//iamf/cli/proto:user_metadata_cc_proto",
         "//iamf/common/utils:numeric_utils",
@@ -388,6 +393,20 @@ cc_test(
 )
 
 cc_test(
+    name = "labeled_frame_test",
+    size = "small",
+    srcs = ["labeled_frame_test.cc"],
+    deps = [
+        "//iamf/cli:channel_label",
+        "//iamf/cli:labeled_frame",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "obu_processor_test",
     srcs = ["obu_processor_test.cc"],
     deps = [
@@ -411,8 +430,9 @@ cc_test(
         "//iamf/obu:temporal_delimiter",
         "//iamf/obu:types",
         "//iamf/obu/param_definitions:mix_gain_param_definition",
-        "//iamf/obu/param_definitions:param_definition_base",
         "//iamf/obu/param_definitions:param_definition_variant",
+        "//iamf/obu/param_definitions:subblock_schedule",
+        "//iamf/obu/tests:obu_test_utils",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status:status_matchers",
@@ -435,6 +455,7 @@ cc_test(
         "//iamf/obu:rendering_config",
         "//iamf/obu:types",
         "//iamf/obu/param_definitions:mix_gain_param_definition",
+        "//iamf/obu/param_definitions:param_definition_base",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/status:statusor",
         "@googletest//:gtest_main",
@@ -466,6 +487,7 @@ cc_test(
         "//iamf/obu:types",
         "//iamf/obu/param_definitions:demixing_param_definition",
         "//iamf/obu/param_definitions:param_definition_base",
+        "//iamf/obu/tests:obu_test_utils",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
@@ -495,6 +517,7 @@ cc_test(
         "//iamf/obu:types",
         "//iamf/obu/param_definitions:demixing_param_definition",
         "//iamf/obu/param_definitions:param_definition_base",
+        "//iamf/obu/tests:obu_test_utils",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings:string_view",
@@ -549,6 +572,7 @@ cc_test(
         "//iamf/obu/param_definitions:param_definition_base",
         "//iamf/obu/param_definitions:param_definition_variant",
         "//iamf/obu/param_definitions:recon_gain_param_definition",
+        "//iamf/obu/tests:obu_test_utils",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/status:status_matchers",
         "@googletest//:gtest_main",
@@ -588,8 +612,58 @@ cc_test(
         "//iamf/obu:types",
         "//iamf/obu/param_definitions:demixing_param_definition",
         "//iamf/obu/param_definitions:param_definition_base",
-        "//iamf/obu/param_definitions:recon_gain_param_definition",
         "@abseil-cpp//absl/status:status_matchers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "probe_json_test",
+    srcs = ["probe_json_test.cc"],
+    deps = [
+        ":cli_test_utils",
+        "//iamf/cli:descriptor_obus",
+        "//iamf/cli:probe",
+        "//iamf/cli:probe_json",
+        "//iamf/obu:audio_frame",
+        "//iamf/obu:ia_sequence_header",
+        "//iamf/obu:obu_base",
+        "//iamf/obu:obu_header",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "probe_test",
+    srcs = ["probe_test.cc"],
+    deps = [
+        ":cli_test_utils",
+        "//iamf/cli:descriptor_obus",
+        "//iamf/cli:probe",
+        "//iamf/cli/user_metadata_builder:iamf_input_layout",
+        "//iamf/obu:audio_element",
+        "//iamf/obu:audio_frame",
+        "//iamf/obu:codec_config",
+        "//iamf/obu:ia_sequence_header",
+        "//iamf/obu:mix_presentation",
+        "//iamf/obu:obu_base",
+        "//iamf/obu:obu_header",
+        "//iamf/obu:parameter_block",
+        "//iamf/obu:parameter_data",
+        "//iamf/obu:temporal_delimiter",
+        "//iamf/obu:types",
+        "//iamf/obu/decoder_config:aac_decoder_config",
+        "//iamf/obu/decoder_config:flac_decoder_config",
+        "//iamf/obu/param_definitions:mix_gain_param_definition",
+        "//iamf/obu/param_definitions:subblock_schedule",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
         "@googletest//:gtest_main",
     ],
 )
@@ -613,7 +687,7 @@ cc_test(
         "//iamf/obu:rendering_config",
         "//iamf/obu:types",
         "//iamf/obu/param_definitions:mix_gain_param_definition",
-        "//iamf/obu/param_definitions:param_definition_base",
+        "//iamf/obu/tests:obu_test_utils",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status:status_matchers",
@@ -627,7 +701,7 @@ cc_test(
     deps = [
         ":cli_test_utils",
         "//iamf/cli:channel_label",
-        "//iamf/cli:demixing_module",
+        "//iamf/cli:labeled_frame",
         "//iamf/cli:recon_gain_generator",
         "//iamf/cli/proto:user_metadata_cc_proto",
         "//iamf/obu:types",
@@ -719,6 +793,40 @@ cc_test(
 )
 
 cc_test(
+    name = "sample_processing_utils_benchmark",
+    srcs = ["sample_processing_utils_benchmark.cc"],
+    deps = [
+        "//iamf/cli:channel_label",
+        "//iamf/cli:labeled_frame",
+        "//iamf/cli:sample_processing_utils",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/types:span",
+        "@google_benchmark//:benchmark_main",
+    ],
+)
+
+cc_test(
+    name = "sample_processing_utils_test",
+    size = "small",
+    srcs = ["sample_processing_utils_test.cc"],
+    deps = [
+        ":cli_test_utils",
+        "//iamf/cli:channel_label",
+        "//iamf/cli:labeled_frame",
+        "//iamf/cli:sample_processing_utils",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/functional:any_invocable",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "sample_processor_base_test",
     srcs = ["sample_processor_base_test.cc"],
     deps = [
@@ -748,7 +856,7 @@ cc_test(
         "//iamf/obu:parameter_data",
         "//iamf/obu:types",
         "//iamf/obu/param_definitions:mix_gain_param_definition",
-        "//iamf/obu/param_definitions:param_definition_base",
+        "//iamf/obu/tests:obu_test_utils",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/types:span",
         "@googletest//:gtest_main",
@@ -770,6 +878,7 @@ cc_test(
         "//iamf/cli/proto:user_metadata_cc_proto",
         "//iamf/cli/tests/portable:get_test_path",
         "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings:string_view",
         "@googletest//:gtest_main",

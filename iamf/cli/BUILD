@@ -8,6 +8,7 @@ package(default_visibility = [
     "//iamf/api:__subpackages__",
     "//iamf/include/iamf_tools:__subpackages__",
     "//iamf/cli:__subpackages__",
+    "//validation:__subpackages__",
 ])
 
 exports_files(
@@ -20,6 +21,23 @@ exports_files(
 )
 
 # keep-sorted start block=yes prefix_order=cc_library,cc_binary newline_separated=yes
+cc_library(
+    name = "ambisonics_mixer",
+    srcs = ["ambisonics_mixer.cc"],
+    hdrs = ["ambisonics_mixer.h"],
+    deps = [
+        ":sample_processor_base",
+        "//iamf/obu:ambisonics_config",
+        "//iamf/obu:codec_config",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
 cc_library(
     name = "audio_element_with_data",
     hdrs = ["audio_element_with_data.h"],
@@ -101,8 +119,8 @@ cc_library(
     deps = [
         ":audio_element_with_data",
         ":descriptor_obus",
+        ":sample_processing_utils",
         "//iamf/common/utils:macros",
-        "//iamf/common/utils:sample_processing_utils",
         "//iamf/common/utils:validation_utils",
         "//iamf/obu:audio_element",
         "//iamf/obu:mix_presentation",
@@ -130,6 +148,7 @@ cc_library(
         ":channel_label",
         ":cli_util",
         ":descriptor_obus",
+        ":labeled_frame",
         ":substream_frames",
         "//iamf/common/utils:macros",
         "//iamf/common/utils:numeric_utils",
@@ -141,7 +160,6 @@ cc_library(
         "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
-        "@abseil-cpp//absl/container:node_hash_map",
         "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
@@ -314,6 +332,22 @@ cc_library(
         "@abseil-cpp//absl/memory",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "labeled_frame",
+    srcs = ["labeled_frame.cc"],
+    hdrs = ["labeled_frame.h"],
+    deps = [
+        ":channel_label",
+        "//iamf/obu:audio_element",
+        "//iamf/obu:parameter_data",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/container:node_hash_map",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
     ],
@@ -514,12 +548,15 @@ cc_library(
         "//iamf/cli/proto:obu_header_cc_proto",
         "//iamf/cli/proto:parameter_block_cc_proto",
         "//iamf/cli/proto:parameter_data_cc_proto",
+        "//iamf/cli/proto_conversion:proto_utils",
         "//iamf/common/utils:macros",
         "//iamf/common/utils:numeric_utils",
         "//iamf/common/utils:obu_util",
         "//iamf/obu:types",
+        "//iamf/obu/param_definitions:subblock_schedule",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
     ],
 )
@@ -561,6 +598,53 @@ cc_library(
 )
 
 cc_library(
+    name = "probe",
+    srcs = ["probe.cc"],
+    hdrs = ["probe.h"],
+    deps = [
+        ":cli_util",
+        ":descriptor_obu_parser",
+        ":descriptor_obus",
+        "//iamf/common:read_bit_buffer",
+        "//iamf/obu:ambisonics_config",
+        "//iamf/obu:audio_element",
+        "//iamf/obu:codec_config",
+        "//iamf/obu:ia_sequence_header",
+        "//iamf/obu:mix_presentation",
+        "//iamf/obu:obu_header",
+        "//iamf/obu:parameter_block",
+        "//iamf/obu:parameter_data",
+        "//iamf/obu:rendering_config",
+        "//iamf/obu:types",
+        "//iamf/obu/decoder_config:aac_decoder_config",
+        "//iamf/obu/decoder_config:flac_decoder_config",
+        "//iamf/obu/decoder_config:lpcm_decoder_config",
+        "//iamf/obu/decoder_config:opus_decoder_config",
+        "//iamf/obu/param_definitions:mix_gain_param_definition",
+        "//iamf/obu/param_definitions:param_definition_base",
+        "//iamf/obu/param_definitions:param_definition_variant",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "probe_json",
+    srcs = ["probe_json.cc"],
+    hdrs = ["probe_json.h"],
+    deps = [
+        ":probe",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+cc_library(
     name = "profile_filter",
     srcs = ["profile_filter.cc"],
     hdrs = ["profile_filter.h"],
@@ -590,7 +674,7 @@ cc_library(
     hdrs = ["recon_gain_generator.h"],
     deps = [
         ":channel_label",
-        ":demixing_module",
+        ":labeled_frame",
         "//iamf/common/utils:macros",
         "//iamf/common/utils:map_utils",
         "//iamf/obu:types",
@@ -613,6 +697,7 @@ cc_library(
         "//iamf/cli/renderer:audio_element_renderer_binaural",
         "//iamf/cli/renderer:audio_element_renderer_channel_to_channel",
         "//iamf/cli/renderer:audio_element_renderer_passthrough",
+        "//iamf/obu:ambisonics_config",
         "//iamf/obu:audio_element",
         "//iamf/obu:mix_presentation",
         "//iamf/obu:rendering_config",
@@ -654,6 +739,25 @@ cc_library(
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/time",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_library(
+    name = "sample_processing_utils",
+    srcs = ["sample_processing_utils.cc"],
+    hdrs = ["sample_processing_utils.h"],
+    deps = [
+        ":channel_label",
+        ":labeled_frame",
+        "//iamf/common/utils:macros",
+        "//iamf/common/utils:numeric_utils",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/functional:any_invocable",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/types:span",
     ],
 )
@@ -745,10 +849,10 @@ cc_library(
     srcs = ["wav_writer.cc"],
     hdrs = ["wav_writer.h"],
     deps = [
+        ":sample_processing_utils",
         ":sample_processor_base",
         "//iamf/common/utils:macros",
         "//iamf/common/utils:numeric_utils",
-        "//iamf/common/utils:sample_processing_utils",
         "//iamf/obu:types",
         "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/functional:any_invocable",
@@ -805,6 +909,26 @@ cc_binary(
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@protobuf",
+    ],
+)
+
+cc_binary(
+    name = "probe_main",
+    srcs = ["probe_main.cc"],
+    deps = [
+        ":probe",
+        ":probe_json",
+        "@abseil-cpp//absl/base:log_severity",
+        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/flags:parse",
+        "@abseil-cpp//absl/flags:usage",
+        "@abseil-cpp//absl/log:flags",
+        "@abseil-cpp//absl/log:globals",
+        "@abseil-cpp//absl/log:initialize",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 

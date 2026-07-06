@@ -24,12 +24,14 @@
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "iamf/cli/channel_label.h"
 #include "iamf/cli/cli_util.h"
 #include "iamf/cli/demixing_module.h"
 #include "iamf/cli/descriptor_obus.h"
 #include "iamf/cli/global_timing_module.h"
+#include "iamf/cli/labeled_frame.h"
 #include "iamf/cli/parameter_block_with_data.h"
 #include "iamf/cli/proto/parameter_block.pb.h"
 #include "iamf/cli/proto/parameter_data.pb.h"
@@ -45,6 +47,7 @@
 #include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/param_definitions/recon_gain_param_definition.h"
+#include "iamf/obu/param_definitions/subblock_schedule.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/parameter_data.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
@@ -66,7 +69,7 @@ uint8_t GetParameterDefinitionMode(
     const ParamDefinitionVariant& parameter_definition_variant) {
   return std::visit(
       [](const auto& param_definition) {
-        return param_definition.param_definition_mode_;
+        return param_definition.GetParamDefinitionMode();
       },
       parameter_definition_variant);
 }
@@ -79,13 +82,12 @@ absl::Status GenerateMixGainSubblock(
   parameter_data = param_definition->CreateParameterData();
   auto* mix_gain_parameter_data =
       static_cast<MixGainParameterData*>(parameter_data.get());
-  switch (metadata_mix_gain_parameter_data.animation_type()) {
-    using enum iamf_tools_cli_proto::AnimationType;
-    case ANIMATE_STEP: {
+  switch (metadata_mix_gain_parameter_data.param_data().parameter_data_case()) {
+    using enum iamf_tools_cli_proto::AnimatedParameterDataInt16::
+        ParameterDataCase;
+    case kStep: {
       const auto& metadata_animation =
           metadata_mix_gain_parameter_data.param_data().step();
-      mix_gain_parameter_data->animation_type =
-          MixGainParameterData::kAnimateStep;
       AnimationStepInt16 obu_animation;
       RETURN_IF_NOT_OK(StaticCastIfInRange<int32_t, int16_t>(
           "AnimationStepInt16.start_point_value",
@@ -94,11 +96,9 @@ absl::Status GenerateMixGainSubblock(
       mix_gain_parameter_data->param_data = obu_animation;
       break;
     }
-    case ANIMATE_LINEAR: {
+    case kLinear: {
       const auto& metadata_animation =
           metadata_mix_gain_parameter_data.param_data().linear();
-      mix_gain_parameter_data->animation_type =
-          MixGainParameterData::kAnimateLinear;
 
       AnimationLinearInt16 obu_animation;
       RETURN_IF_NOT_OK(StaticCastIfInRange<int32_t, int16_t>(
@@ -111,11 +111,9 @@ absl::Status GenerateMixGainSubblock(
       mix_gain_parameter_data->param_data = obu_animation;
       break;
     }
-    case ANIMATE_BEZIER: {
+    case kBezier: {
       const auto& metadata_animation =
           metadata_mix_gain_parameter_data.param_data().bezier();
-      mix_gain_parameter_data->animation_type =
-          MixGainParameterData::kAnimateBezier;
       AnimationBezierInt16 obu_animation;
       RETURN_IF_NOT_OK(StaticCastIfInRange<int32_t, int16_t>(
           "AnimationBezierInt16.start_point_value",
@@ -136,9 +134,9 @@ absl::Status GenerateMixGainSubblock(
       break;
     }
     default:
-      return absl::InvalidArgumentError(
-          absl::StrCat("Unrecognized animation type= ",
-                       metadata_mix_gain_parameter_data.animation_type()));
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Unrecognized parameter data case= ",
+          metadata_mix_gain_parameter_data.param_data().parameter_data_case()));
   }
 
   return absl::OkStatus();
@@ -421,7 +419,7 @@ absl::Status GenerateParameterBlockSubblock(
     const int subblock_index,
     const iamf_tools_cli_proto::ParameterSubblock& metadata_subblock,
     ParameterBlockObu& obu) {
-  auto& obu_subblock_param_data = obu.subblocks_[subblock_index].param_data;
+  auto& obu_subblock_param_data = obu.subblocks_[subblock_index];
   const auto param_definition_type =
       GetParameterDefinitionType(param_definition_variant);
   std::unique_ptr<ParameterData> parameter_data;
@@ -489,10 +487,10 @@ absl::Status PopulateCommonFields(
   // Get the duration from the parameter definition or the OBU itself as
   // applicable.
   const DecodedUleb128 duration =
-      param_definition.param_definition_mode_ ==
+      param_definition.GetParamDefinitionMode() ==
               ParamDefinition::kModeScheduleInParameterBlock
           ? parameter_block_metadata.duration()
-          : param_definition.duration_;
+          : param_definition.GetDuration();
 
   // Populate the timing information.
   RETURN_IF_NOT_OK(global_timing_module.GetNextParameterBlockTimestamps(
@@ -501,32 +499,24 @@ absl::Status PopulateCommonFields(
       parameter_block_with_data.start_timestamp,
       parameter_block_with_data.end_timestamp));
 
-  // Create the OBU.
-  if (param_definition.param_definition_mode_ ==
+  // Create the OBU with timing information in the parameter definition.
+  if (param_definition.GetParamDefinitionMode() ==
       ParamDefinition::kModeScheduleInParamDefinition) {
-    // Timing shared in the parameter definition.
     parameter_block_with_data.obu = ParameterBlockObu::CreateMode0(
         GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
         param_definition);
-  } else if (parameter_block_metadata.constant_subblock_duration() > 0) {
-    // Timing inferred per parameter block, by the constant subblock duration.
-    parameter_block_with_data.obu =
-        ParameterBlockObu::CreateMode1ConstantSubblockDuration(
-            GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
-            param_definition, parameter_block_metadata.duration(),
-            parameter_block_metadata.constant_subblock_duration());
-  } else {
-    // Timing is explicitly specified per subblock in the OBU.
-    std::vector<DecodedUleb128> subblock_durations;
-    subblock_durations.reserve(parameter_block_metadata.subblocks_size());
-    for (const auto& subblock : parameter_block_metadata.subblocks()) {
-      subblock_durations.push_back(subblock.subblock_duration());
-    }
-    parameter_block_with_data.obu =
-        ParameterBlockObu::CreateMode1VariableSubblockDuration(
-            GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
-            param_definition, subblock_durations);
+    return ValidateNotNull(parameter_block_with_data.obu, "ParameterBlockObu");
   }
+
+  // Create the OBU with timing information in the parameter block OBU itself.
+  absl::StatusOr<SubblockSchedule> schedule =
+      CreateSubblockScheduleFromMetadata(parameter_block_metadata);
+  if (!schedule.ok()) {
+    return schedule.status();
+  }
+  parameter_block_with_data.obu = ParameterBlockObu::CreateMode1(
+      GetHeaderFromMetadata(parameter_block_metadata.obu_header()),
+      param_definition, *schedule);
   return ValidateNotNull(parameter_block_with_data.obu, "ParameterBlockObu");
 }
 
@@ -620,9 +610,7 @@ absl::Status ParameterBlockGenerator::AddMetadata(
   const auto& param_definition_type = std::visit(
       [](const auto& param_definition) { return param_definition.GetType(); },
       param_definition_iter->second);
-  RETURN_IF_NOT_OK(
-      ValidateHasValue(param_definition_type, "`param_definition_type`."));
-  typed_proto_metadata_[*param_definition_type].push_back(
+  typed_proto_metadata_[param_definition_type].push_back(
       parameter_block_metadata);
 
   return absl::OkStatus();

@@ -31,7 +31,6 @@ cc_library(
     hdrs = ["numeric_utils.h"],
     deps = [
         ":validation_utils",
-        "@abseil-cpp//absl/log:absl_check",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
@@ -47,21 +46,7 @@ cc_library(
         "//iamf/obu:types",
         "@abseil-cpp//absl/functional:any_invocable",
         "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
-    ],
-)
-
-cc_library(
-    name = "sample_processing_utils",
-    srcs = ["sample_processing_utils.cc"],
-    hdrs = ["sample_processing_utils.h"],
-    deps = [
-        "@abseil-cpp//absl/functional:any_invocable",
-        "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/strings",
-        "@abseil-cpp//absl/strings:string_view",
-        "@abseil-cpp//absl/types:span",
     ],
 )
 

@@ -45,10 +45,11 @@
 #include "iamf/obu/obu_base.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/param_definitions/mix_gain_param_definition.h"
-#include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/param_definitions/param_definition_variant.h"
+#include "iamf/obu/param_definitions/subblock_schedule.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/temporal_delimiter.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -664,23 +665,18 @@ TEST(ProcessTemporalUnit, SkipsStrayParameterBlocks) {
   // definition for it.
   constexpr DecodedUleb128 kStrayParameterBlockId =
       std::numeric_limits<DecodedUleb128>::max();
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kStrayParameterBlockId;
+  constexpr DecodedUleb128 kParameterRate = 1;
   constexpr DecodedUleb128 kParameterBlockDuration = 10;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  param_definition.duration_ = kParameterBlockDuration;
-  param_definition.constant_subblock_duration_ = kParameterBlockDuration;
+  MixGainParamDefinition param_definition(
+      MakeOneSubblockParamDefinitionBaseArgs(
+          kStrayParameterBlockId, kParameterRate, kParameterBlockDuration));
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant> param_definitions;
   param_definitions.emplace(kStrayParameterBlockId, param_definition);
   auto parameter_block =
       ParameterBlockObu::CreateMode0(ObuHeader(), param_definition);
   ASSERT_THAT(parameter_block, NotNull());
-  parameter_block->subblocks_[0].param_data =
-      std::make_unique<MixGainParameterData>(
-          MixGainParameterData::kAnimateStep,
-          AnimationStepInt16{.start_point_value = 99});
+  parameter_block->subblocks_[0] = std::make_unique<MixGainParameterData>(
+      AnimationStepInt16{.start_point_value = 99});
   AudioFrameObu audio_frame_obu(ObuHeader(), kFirstSubstreamId,
                                 kArbitraryAudioFrame);
   auto temporal_unit_obus =
@@ -1554,14 +1550,15 @@ TEST(RenderAudioFramesWithDataAndMeasureLoudness,
   std::list<ParameterBlockWithData> parameter_blocks_with_data = {};
   constexpr DecodedUleb128 kDuration = 1;
   constexpr DecodedUleb128 kConstantSubblockDuration = 1;
-  auto parameter_block = ParameterBlockObu::CreateMode1ConstantSubblockDuration(
-      ObuHeader(), mix_presentation_obus.front().sub_mixes_[0].output_mix_gain,
+  const auto schedule = SubblockSchedule::CreateWithConstantSubblockDuration(
       kDuration, kConstantSubblockDuration);
+  ASSERT_THAT(schedule, IsOk());
+  auto parameter_block = ParameterBlockObu::CreateMode1(
+      ObuHeader(), mix_presentation_obus.front().sub_mixes_[0].output_mix_gain,
+      *schedule);
   EXPECT_THAT(parameter_block, NotNull());
-  parameter_block->subblocks_[0].param_data =
-      std::make_unique<MixGainParameterData>(
-          MixGainParameterData::kAnimateStep,
-          AnimationStepInt16{.start_point_value = 99});
+  parameter_block->subblocks_[0] = std::make_unique<MixGainParameterData>(
+      AnimationStepInt16{.start_point_value = 99});
   parameter_blocks_with_data.push_back(ParameterBlockWithData{
       .obu = std::move(parameter_block),
       .start_timestamp = 0,
