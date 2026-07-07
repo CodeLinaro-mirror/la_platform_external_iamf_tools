@@ -52,28 +52,23 @@ GetParamDefinitionVariantMap(
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       param_definition_variants;
   for (const auto& [parameter_id, param_definition] : param_definitions) {
-    param_definition_variants[parameter_id] = param_definition;
+    param_definition_variants.insert({parameter_id, param_definition});
   }
   return param_definition_variants;
 }
 
-class GlobalTimingModuleTest : public ::testing::Test {
- protected:
-  // Sets up a single audio element with the given substream IDs.
-  void SetupObusForSubstreamIds(
-      absl::Span<const DecodedUleb128> substream_ids) {
-    constexpr DecodedUleb128 kCodecConfigId = 0;
-    constexpr DecodedUleb128 kFirstAudioElementId = 0;
-    AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
-                                          codec_config_obus_);
-    AddAmbisonicsMonoAudioElementWithSubstreamIds(
-        kFirstAudioElementId, kCodecConfigId, substream_ids, codec_config_obus_,
-        audio_elements_);
-  }
-
-  CodecConfigsById codec_config_obus_;
-  AudioElementsById audio_elements_;
-};
+DescriptorObus MakeObusForSubstreamIds(
+    absl::Span<const DecodedUleb128> substream_ids) {
+  DescriptorObus descriptor_obus;
+  constexpr DecodedUleb128 kCodecConfigId = 0;
+  constexpr DecodedUleb128 kFirstAudioElementId = 0;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        descriptor_obus.codec_config_obus);
+  AddAmbisonicsMonoAudioElementWithSubstreamIds(
+      kFirstAudioElementId, kCodecConfigId, substream_ids,
+      descriptor_obus.codec_config_obus, descriptor_obus.audio_elements);
+  return descriptor_obus;
+}
 
 TEST(Create, SucceedsForEmptyAudioElementsAndParamDefinitions) {
   const AudioElementsById kEmptyAudioElements;
@@ -87,15 +82,30 @@ TEST(Create, SucceedsForEmptyAudioElementsAndParamDefinitions) {
               NotNull());
 }
 
-TEST_F(GlobalTimingModuleTest, CreateFailsForDuplicateSubstreamIds) {
-  const DecodedUleb128 kDuplicateSubsteamId = kFirstAudioFrameId;
-  SetupObusForSubstreamIds({kDuplicateSubsteamId, kDuplicateSubsteamId});
+TEST(Create, FailsForDuplicateSubstreamIdsAcrossAudioElements) {
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  constexpr DecodedUleb128 kFirstSubstreamId = 1000;  // Arbitrary.
+  constexpr DecodedUleb128 kReusedSubstreamId = kFirstSubstreamId;
+  constexpr DecodedUleb128 kCodecConfigId = 0;
+  constexpr DecodedUleb128 kFirstAudioElementId = 0;
+  constexpr DecodedUleb128 kSecondAudioElementId = 1;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  // Among the two audio elements, the substream ID is duplicated.
+  AddAmbisonicsMonoAudioElementWithSubstreamIds(
+      kFirstAudioElementId, kCodecConfigId, {kFirstSubstreamId},
+      codec_config_obus, audio_elements);
+  AddAmbisonicsMonoAudioElementWithSubstreamIds(
+      kSecondAudioElementId, kCodecConfigId, {kReusedSubstreamId},
+      codec_config_obus, audio_elements);
+
   const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       kEmptyParamDefinitionVariants;
 
-  EXPECT_THAT(GlobalTimingModule::Create(audio_elements_,
-                                         kEmptyParamDefinitionVariants),
-              IsNull());
+  EXPECT_THAT(
+      GlobalTimingModule::Create(audio_elements, kEmptyParamDefinitionVariants),
+      IsNull());
 }
 
 TEST(Create, FailsForParameterIdWithZeroRate) {
@@ -113,12 +123,13 @@ TEST(Create, FailsForParameterIdWithZeroRate) {
       IsNull());
 }
 
-TEST_F(GlobalTimingModuleTest, GetNextAudioFrameTimestampAdvancesTimestamps) {
-  SetupObusForSubstreamIds({kFirstAudioFrameId});
+TEST(GetNextAudioFrameTimestamp, AdvancesTimestampsForSingleSubstream) {
+  const DescriptorObus descriptor_obus =
+      MakeObusForSubstreamIds({kFirstAudioFrameId});
   const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       kEmptyParamDefinitionVariants;
   auto global_timing_module = GlobalTimingModule::Create(
-      audio_elements_, kEmptyParamDefinitionVariants);
+      descriptor_obus.audio_elements, kEmptyParamDefinitionVariants);
   ASSERT_THAT(global_timing_module, NotNull());
 
   constexpr uint32_t kDuration = 128;
@@ -133,15 +144,15 @@ TEST_F(GlobalTimingModuleTest, GetNextAudioFrameTimestampAdvancesTimestamps) {
   EXPECT_EQ(end_timestamp, kDuration);
 }
 
-TEST_F(GlobalTimingModuleTest,
-       GetNextAudioFrameTimestampAdvancesTimestampsEachSubsteamIndependently) {
+TEST(GetNextAudioFrameTimestamp, AdvancesTimestampsEachSubsteamIndependently) {
   constexpr DecodedUleb128 kFirstSubstreamId = kFirstAudioFrameId;
   constexpr DecodedUleb128 kSecondSubstreamId = 2000;
-  SetupObusForSubstreamIds({kFirstSubstreamId, kSecondSubstreamId});
+  const DescriptorObus descriptor_obus =
+      MakeObusForSubstreamIds({kFirstSubstreamId, kSecondSubstreamId});
   const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       kEmptyParamDefinitionVariants;
   auto global_timing_module = GlobalTimingModule::Create(
-      audio_elements_, kEmptyParamDefinitionVariants);
+      descriptor_obus.audio_elements, kEmptyParamDefinitionVariants);
   ASSERT_THAT(global_timing_module, NotNull());
 
   constexpr uint32_t kDuration = 128;
@@ -281,16 +292,16 @@ TEST(GetGlobalAudioFrameTimestamp, ReturnsErrorWhenNoAudioFrames) {
   EXPECT_EQ(global_timestamp, std::nullopt);
 }
 
-TEST_F(
-    GlobalTimingModuleTest,
-    GetGlobalAudioFrameTimestampReturnsCommonTimestampWhenAudioFramesAreInSync) {
+TEST(GetGlobalAudioFrameTimestamp,
+     ReturnsCommonTimestampWhenAudioFramesAreInSync) {
   constexpr DecodedUleb128 kFirstSubstreamId = kFirstAudioFrameId;
   constexpr DecodedUleb128 kSecondSubstreamId = 2000;
-  SetupObusForSubstreamIds({kFirstSubstreamId, kSecondSubstreamId});
+  const DescriptorObus descriptor_obus =
+      MakeObusForSubstreamIds({kFirstSubstreamId, kSecondSubstreamId});
   const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       kEmptyParamDefinitionVariants;
   auto global_timing_module = GlobalTimingModule::Create(
-      audio_elements_, kEmptyParamDefinitionVariants);
+      descriptor_obus.audio_elements, kEmptyParamDefinitionVariants);
   ASSERT_THAT(global_timing_module, NotNull());
 
   // Simulate a full temporal unit; two substreams are in sync.
@@ -314,16 +325,16 @@ TEST_F(
   EXPECT_EQ(global_timestamp, kDuration);
 }
 
-TEST_F(
-    GlobalTimingModuleTest,
-    GetGlobalAudioFrameTimestampReturnsOkButSetsNulloptWhenAudioFramesAreOutOfSync) {
+TEST(GetGlobalAudioFrameTimestamp,
+     ReturnsOkButSetsNulloptWhenAudioFramesAreOutOfSync) {
   constexpr DecodedUleb128 kFirstSubstreamId = kFirstAudioFrameId;
   constexpr DecodedUleb128 kSecondSubstreamId = 2000;
-  SetupObusForSubstreamIds({kFirstSubstreamId, kSecondSubstreamId});
+  const DescriptorObus descriptor_obus =
+      MakeObusForSubstreamIds({kFirstSubstreamId, kSecondSubstreamId});
   const absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       kEmptyParamDefinitionVariants;
   auto global_timing_module = GlobalTimingModule::Create(
-      audio_elements_, kEmptyParamDefinitionVariants);
+      descriptor_obus.audio_elements, kEmptyParamDefinitionVariants);
   ASSERT_THAT(global_timing_module, NotNull());
   // Simulate substreams which are desynchronized.
   constexpr uint32_t kDuration = 128;

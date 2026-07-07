@@ -13,8 +13,8 @@
 
 #include <array>
 #include <cstdint>
-#include <limits>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -36,8 +36,10 @@
 #include "iamf/obu/param_definitions/mix_gain_param_definition.h"
 #include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/param_definitions/recon_gain_param_definition.h"
+#include "iamf/obu/param_definitions/subblock_schedule.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/tests/obu_test_base.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 
 namespace iamf_tools {
@@ -73,23 +75,13 @@ constexpr std::array<DecodedUleb128, 3> kThreeSubblockDurations = {1, 2, 3};
 //                    test cases to existing tests.
 
 MixGainParamDefinition CreateParamDefinitionMode0() {
-  MixGainParamDefinition param_definition;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = kParameterRate;
-  param_definition.duration_ = kDuration;
-  param_definition.constant_subblock_duration_ = kConstantSubblockDuration;
-  return param_definition;
+  return MixGainParamDefinition(MakeOneSubblockParamDefinitionBaseArgs(
+      kParameterId, kParameterRate, kDuration));
 }
 
 MixGainParamDefinition CreateParamDefinitionMode1() {
-  MixGainParamDefinition param_definition;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = kParameterRate;
-  return param_definition;
+  return MixGainParamDefinition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, kParameterRate));
 }
 
 TEST(PeekParameterId, ReturnsExpectedParameterId) {
@@ -141,11 +133,14 @@ TEST(CreateMode0, ReturnsNullptrWhenParamDefinitionIsMode1) {
             nullptr);
 }
 
-TEST(CreateMode1ConstantSubblockDuration, GettersReturnExpectedValues) {
+TEST(CreateMode1,
+     GettersReturnExpectedValuesForConstantSubblockDurationSchedule) {
   auto param_definition = CreateParamDefinitionMode1();
-
-  auto obu = ParameterBlockObu::CreateMode1ConstantSubblockDuration(
-      ObuHeader(), param_definition, kDuration, kConstantSubblockDuration);
+  auto schedule = SubblockSchedule::CreateWithConstantSubblockDuration(
+      kDuration, kConstantSubblockDuration);
+  ASSERT_THAT(schedule, IsOk());
+  auto obu =
+      ParameterBlockObu::CreateMode1(ObuHeader(), param_definition, *schedule);
 
   // Under mode 1, the getters return data directly in the OBU.
   EXPECT_THAT(obu, NotNull());
@@ -157,12 +152,15 @@ TEST(CreateMode1ConstantSubblockDuration, GettersReturnExpectedValues) {
               IsOkAndHolds(kConstantSubblockDuration));
 }
 
-TEST(CreateMode1VariableSubblockDuration,
-     SetsNumSubblocksWhenConstantSubblockDurationIsZero) {
+TEST(CreateMode1, SetsNumSubblocksForVariableSubblockDurationSchedule) {
   auto param_definition = CreateParamDefinitionMode1();
+  auto schedule_with_three_subblocks =
+      SubblockSchedule::CreateWithVariableSubblockDuration(
+          kThreeSubblockDurations);
+  ASSERT_THAT(schedule_with_three_subblocks, IsOk());
 
-  auto obu = ParameterBlockObu::CreateMode1VariableSubblockDuration(
-      ObuHeader(), param_definition, kThreeSubblockDurations);
+  auto obu = ParameterBlockObu::CreateMode1(ObuHeader(), param_definition,
+                                            *schedule_with_three_subblocks);
 
   // Under mode 1, the getters return data directly in the OBU.
   EXPECT_THAT(obu, NotNull());
@@ -175,76 +173,16 @@ TEST(CreateMode1VariableSubblockDuration,
               IsOkAndHolds(kThreeSubblockDurations[2]));
 }
 
-TEST(CreateMode1ConstantSubblockDuration,
-     ReturnsNullptrWhenParamDefinitionIsMode0) {
-  auto param_definition = CreateParamDefinitionMode0();
-
-  EXPECT_EQ(
-      ParameterBlockObu::CreateMode1ConstantSubblockDuration(
-          ObuHeader(), param_definition, kDuration, kConstantSubblockDuration),
-      nullptr);
-}
-
-TEST(CreateMode1ConstantSubblockDuration, ReturnsNullptrWhenDurationIsZero) {
-  auto param_definition = CreateParamDefinitionMode1();
-
-  EXPECT_EQ(ParameterBlockObu::CreateMode1ConstantSubblockDuration(
-                ObuHeader(), param_definition, /*duration=*/0,
-                kConstantSubblockDuration),
-            nullptr);
-}
-
-TEST(CreateMode1ConstantSubblockDuration,
-     ReturnsNullptrWhenConstantSubblockDurationIsZero) {
-  auto param_definition = CreateParamDefinitionMode1();
-
-  EXPECT_EQ(ParameterBlockObu::CreateMode1ConstantSubblockDuration(
-                ObuHeader(), param_definition, kDuration,
-                /*constant_subblock_duration=*/0),
-            nullptr);
-}
-
-TEST(CreateMode1VariableSubblockDuration,
-     ReturnsNullptrWhenParamDefinitionIsMode0) {
+TEST(CreateMode1, ReturnsNullptrWhenParamDefinitionIsMode0) {
   auto param_definition = CreateParamDefinitionMode0();
   const std::vector<DecodedUleb128> subblock_durations = {1, 2};
 
-  EXPECT_EQ(
-      ParameterBlockObu::CreateMode1VariableSubblockDuration(
-          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
-      nullptr);
-}
-
-TEST(CreateMode1VariableSubblockDuration,
-     ReturnsNullptrWhenSubblockDurationsIsEmpty) {
-  auto param_definition = CreateParamDefinitionMode1();
-  const std::vector<DecodedUleb128> subblock_durations = {};
+  auto schedule =
+      SubblockSchedule::CreateWithVariableSubblockDuration(subblock_durations);
+  ASSERT_THAT(schedule, IsOk());
 
   EXPECT_EQ(
-      ParameterBlockObu::CreateMode1VariableSubblockDuration(
-          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
-      nullptr);
-}
-
-TEST(CreateMode1VariableSubblockDuration,
-     ReturnsNullptrWhenSubblockDurationsOverflow) {
-  auto param_definition = CreateParamDefinitionMode1();
-  const std::vector<DecodedUleb128> subblock_durations = {
-      std::numeric_limits<DecodedUleb128>::max(), 1};
-
-  EXPECT_EQ(
-      ParameterBlockObu::CreateMode1VariableSubblockDuration(
-          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
-      nullptr);
-}
-
-TEST(CreateMode1VariableSubblockDuration, ReturnsNullptrWhenDurationIsZero) {
-  auto param_definition = CreateParamDefinitionMode1();
-  const std::vector<DecodedUleb128> subblock_durations = {0, 0};
-
-  EXPECT_EQ(
-      ParameterBlockObu::CreateMode1VariableSubblockDuration(
-          ObuHeader(), param_definition, MakeConstSpan(subblock_durations)),
+      ParameterBlockObu::CreateMode1(ObuHeader(), param_definition, *schedule),
       nullptr);
 }
 
@@ -263,7 +201,6 @@ TEST(CreateFromBuffer, InvalidWhenDurationIsZero) {
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       MakeConstSpan(kParameterBlockWithZeroDuration));
   MixGainParamDefinition param_definition = CreateParamDefinitionMode1();
-  param_definition.parameter_id_ = kParameterId;
 
   EXPECT_THAT(
       ParameterBlockObu::CreateFromBuffer(
@@ -294,11 +231,8 @@ TEST(CreateFromBuffer, InvalidWhenObuSizeIsTooSmallToReadParameterId) {
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
 
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
+  MixGainParamDefinition param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, /*parameter_rate=*/1));
 
   // Sanity check that the OBU is valid.
   EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
@@ -349,11 +283,8 @@ TEST(CreateFromBuffer, ParamDefinitionMode1) {
   const int64_t payload_size = source_data.size();
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
+  MixGainParamDefinition param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, /*parameter_rate=*/1));
   auto parameter_block = ParameterBlockObu::CreateFromBuffer(
       ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
       param_definition, *buffer);
@@ -403,11 +334,8 @@ TEST(CreateFromBuffer, ReturnsErrorWhenNumSubblocksIsGreaterThanTotalDuration) {
       kParameterBlockWithImplausibleNumSubblocks.size();
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       MakeConstSpan(kParameterBlockWithImplausibleNumSubblocks));
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
+  MixGainParamDefinition param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, /*parameter_rate=*/1));
 
   EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
                   ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
@@ -429,11 +357,8 @@ TEST(CreateFromBuffer, FailsWhenNumSubblocksIsGreaterThan192000) {
   const int64_t payload_size = source_data.size();
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
+  MixGainParamDefinition param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, /*parameter_rate=*/1));
 
   EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
                   ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
@@ -465,17 +390,9 @@ TEST(CreateFromBuffer, ParamDefinitionMode0) {
   const int64_t payload_size = source_data.size();
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  param_definition.duration_ = 10;
-  param_definition.constant_subblock_duration_ = 0;
-  param_definition.InitializeSubblockDurations(3);
-  ASSERT_THAT(param_definition.SetSubblockDuration(0, 1), IsOk());
-  ASSERT_THAT(param_definition.SetSubblockDuration(1, 3), IsOk());
-  ASSERT_THAT(param_definition.SetSubblockDuration(2, 6), IsOk());
+  MixGainParamDefinition param_definition(
+      MakeVariableSubblocksParamDefinitionBaseArgs(
+          kParameterId, /*parameter_rate=*/1, {1, 3, 6}));
   auto parameter_block = ParameterBlockObu::CreateFromBuffer(
       ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
       param_definition, *buffer);
@@ -529,11 +446,8 @@ TEST(CreateFromBuffer, FailsWhenSubblockDurationsAreInconsistent) {
   const int64_t payload_size = source_data.size();
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
+  MixGainParamDefinition param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, /*parameter_rate=*/1));
   EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
                   ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
                   param_definition, *buffer),
@@ -558,24 +472,24 @@ TEST(CreateFromBuffer, InvalidWhenParamDefinitionIdDoesNotMatchBitstream) {
   const int64_t payload_size = source_data.size();
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  MixGainParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
+  MixGainParamDefinition param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, /*parameter_rate=*/1));
   EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
                   ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
                   param_definition, *buffer),
               IsOk());
 
   // When the ID mismatches, the parameter block cannot be created.
-  param_definition.parameter_id_ = 0x08;
+  const DecodedUleb128 kMismatchedParameterId = 0x08;
+  MixGainParamDefinition mismatched_param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kMismatchedParameterId,
+                                           /*parameter_rate=*/1));
   auto buffer_to_use_without_metadata =
       MemoryBasedReadBitBuffer::CreateFromSpan(
           absl::MakeConstSpan(source_data));
   EXPECT_THAT(ParameterBlockObu::CreateFromBuffer(
                   ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
-                  param_definition, *buffer_to_use_without_metadata),
+                  mismatched_param_definition, *buffer_to_use_without_metadata),
               Not(IsOk()));
 }
 
@@ -588,14 +502,9 @@ TEST(CreateFromBuffer, DemixingParamDefinitionMode0) {
   const int64_t payload_size = source_data.size();
   auto buffer = MemoryBasedReadBitBuffer::CreateFromSpan(
       absl::MakeConstSpan(source_data));
-  DemixingParamDefinition param_definition;
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 1;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  param_definition.duration_ = 10;
-  param_definition.constant_subblock_duration_ = 10;
-  param_definition.InitializeSubblockDurations(1);
+  DemixingParamDefinition param_definition(
+      MakeOneSubblockParamDefinitionBaseArgs(kParameterId, /*parameter_rate=*/1,
+                                             /*duration=*/10));
   auto parameter_block = ParameterBlockObu::CreateFromBuffer(
       ObuHeader{.obu_type = kObuIaParameterBlock}, payload_size,
       param_definition, *buffer);
@@ -609,7 +518,7 @@ TEST(CreateFromBuffer, DemixingParamDefinitionMode0) {
   EXPECT_EQ((*parameter_block)->GetNumSubblocks(), 1);
 
   auto demixing_info = static_cast<DemixingInfoParameterData*>(
-      (*parameter_block)->subblocks_[0].param_data.get());
+      (*parameter_block)->subblocks_[0].get());
 
   EXPECT_EQ(demixing_info->dmixp_mode, kDMixPMode2);
 }
@@ -628,10 +537,8 @@ class ParameterBlockObuTestBase : public ObuTestBase {
                 ParamDefinition::kModeScheduleInParamDefinition,
             .reserved = 0,
         }),
-        duration_args_({
-            .duration = 64,
-            .constant_subblock_duration = 64,
-        }) {}
+        schedule_(
+            *SubblockSchedule::CreateWithConstantSubblockDuration(64, 64)) {}
 
   ~ParameterBlockObuTestBase() = default;
 
@@ -642,7 +549,7 @@ class ParameterBlockObuTestBase : public ObuTestBase {
     InitParameterBlockTypeSpecificFields();
   }
 
-  virtual void CreateParamDefinition() = 0;
+  virtual void CreateParamDefinition(const ParamDefinition::BaseArgs& args) = 0;
   virtual void InitParameterBlockTypeSpecificFields() = 0;
 
   void WriteObuExpectOk(WriteBitBuffer& wb) override {
@@ -667,43 +574,22 @@ class ParameterBlockObuTestBase : public ObuTestBase {
 
   // Values to track subblock durations. These are stored in different
   // locations depending on `param_definition_mode`.
-  struct {
-    DecodedUleb128 duration;
-    DecodedUleb128 constant_subblock_duration;
-    DecodedUleb128 num_subblocks;
-    // Length `num_subblocks`.
-    std::vector<DecodedUleb128> subblock_durations;
-  } duration_args_;
+  SubblockSchedule schedule_;
 
  private:
   void InitParamDefinition() {
-    CreateParamDefinition();
-    ASSERT_NE(param_definition_, nullptr);
-    ASSERT_TRUE(param_definition_->GetType().has_value());
-    param_definition_->parameter_id_ = parameter_id_;
-    param_definition_->parameter_rate_ = metadata_args_.parameter_rate;
-    param_definition_->param_definition_mode_ =
-        metadata_args_.param_definition_mode;
-    param_definition_->reserved_ = metadata_args_.reserved;
-
-    if (param_definition_->param_definition_mode_ ==
+    ParamDefinition::BaseArgs args{
+        .parameter_id = parameter_id_,
+        .parameter_rate = metadata_args_.parameter_rate,
+        .reserved = metadata_args_.reserved,
+    };
+    if (metadata_args_.param_definition_mode ==
         ParamDefinition::kModeScheduleInParamDefinition) {
-      // Values will be referenced from `metadata_.param_definition`;
-      // overwrite them with those from `duration_args_`.
-      param_definition_->duration_ = duration_args_.duration;
-      param_definition_->constant_subblock_duration_ =
-          duration_args_.constant_subblock_duration;
-
-      // Initialize memory for the metadata. This would typically be the
-      // responsibility of the OBU that this Parameter Block references.
-      param_definition_->InitializeSubblockDurations(
-          duration_args_.num_subblocks);
-      for (int i = 0; i < duration_args_.subblock_durations.size(); i++) {
-        EXPECT_THAT(param_definition_->SetSubblockDuration(
-                        i, duration_args_.subblock_durations[i]),
-                    IsOk());
-      }
+      args.schedule = schedule_;
     }
+
+    CreateParamDefinition(args);
+    ASSERT_NE(param_definition_, nullptr);
   }
 
   void InitMainParameterBlockObu() {
@@ -712,16 +598,12 @@ class ParameterBlockObuTestBase : public ObuTestBase {
     // Code within `iamf_tools` will find the associated Audio Element or Mix
     // Presentation OBU and use that metadata. For testing here the metadata is
     // initialized based on `metadata_args_`.
-    if (param_definition_->param_definition_mode_ ==
+    if (param_definition_->GetParamDefinitionMode() ==
         ParamDefinition::kModeScheduleInParamDefinition) {
       obu_ = ParameterBlockObu::CreateMode0(header_, *param_definition_);
-    } else if (duration_args_.subblock_durations.empty()) {
-      obu_ = ParameterBlockObu::CreateMode1ConstantSubblockDuration(
-          header_, *param_definition_, duration_args_.duration,
-          duration_args_.constant_subblock_duration);
     } else {
-      obu_ = ParameterBlockObu::CreateMode1VariableSubblockDuration(
-          header_, *param_definition_, duration_args_.subblock_durations);
+      obu_ = ParameterBlockObu::CreateMode1(header_, *param_definition_,
+                                            schedule_);
     }
 
     EXPECT_THAT(obu_, (NotNull()));
@@ -733,17 +615,18 @@ class MixGainParameterBlockTest : public ParameterBlockObuTestBase,
  public:
   MixGainParameterBlockTest()
       : ParameterBlockObuTestBase(),
-        mix_gain_parameter_data_({{kAnimateStep, AnimationStepInt16{1}}}) {}
+        mix_gain_parameter_data_(
+            {MixGainParameterData(AnimationStepInt16{1})}) {}
 
  protected:
-  void CreateParamDefinition() override {
-    param_definition_ = std::make_unique<MixGainParamDefinition>();
+  void CreateParamDefinition(const ParamDefinition::BaseArgs& args) override {
+    param_definition_ = std::make_unique<MixGainParamDefinition>(args);
   }
 
   void InitParameterBlockTypeSpecificFields() override {
     ASSERT_EQ(obu_->subblocks_.size(), mix_gain_parameter_data_.size());
     for (int i = 0; i < obu_->subblocks_.size(); i++) {
-      obu_->subblocks_[i].param_data =
+      obu_->subblocks_[i] =
           std::make_unique<MixGainParameterData>(mix_gain_parameter_data_[i]);
     }
   }
@@ -823,17 +706,15 @@ TEST_F(MixGainParameterBlockTest, MultipleSubblocksParamDefinitionMode1) {
   metadata_args_.param_definition_mode =
       ParamDefinition::kModeScheduleInParameterBlock;
 
-  duration_args_ = {
-      .duration = 21,
-      .constant_subblock_duration = 0,
-      .num_subblocks = 3,
-      .subblock_durations = {6, 7, 8},
-  };
+  auto temp_schedule =
+      SubblockSchedule::CreateWithVariableSubblockDuration({6, 7, 8});
+  ASSERT_THAT(temp_schedule, IsOk());
+  schedule_ = *temp_schedule;
 
   mix_gain_parameter_data_ = {
-      {kAnimateStep, AnimationStepInt16{9}},
-      {kAnimateLinear, AnimationLinearInt16{10, 11}},
-      {kAnimateBezier, AnimationBezierInt16{12, 13, 14, 15}}};
+      MixGainParameterData(AnimationStepInt16{9}),
+      MixGainParameterData(AnimationLinearInt16{10, 11}),
+      MixGainParameterData(AnimationBezierInt16{12, 13, 14, 15})};
 
   expected_header_ = {kObuIaParameterBlock << 3, 23};
   expected_payload_ = {// `parameter_id`.
@@ -863,17 +744,15 @@ TEST_F(MixGainParameterBlockTest, MultipleSubblocksParamDefinitionMode1) {
 }
 
 TEST_F(MixGainParameterBlockTest, MultipleSubblocksParamDefinitionMode0) {
-  duration_args_ = {
-      .duration = 21,
-      .constant_subblock_duration = 0,
-      .num_subblocks = 3,
-      .subblock_durations = {6, 7, 8},
-  };
+  auto temp_schedule =
+      SubblockSchedule::CreateWithVariableSubblockDuration({6, 7, 8});
+  ASSERT_THAT(temp_schedule, IsOk());
+  schedule_ = *temp_schedule;
 
   mix_gain_parameter_data_ = {
-      {kAnimateStep, AnimationStepInt16{9}},
-      {kAnimateLinear, AnimationLinearInt16{10, 11}},
-      {kAnimateBezier, AnimationBezierInt16{12, 13, 14, 15}}};
+      MixGainParameterData(AnimationStepInt16{9}),
+      MixGainParameterData(AnimationLinearInt16{10, 11}),
+      MixGainParameterData(AnimationBezierInt16{12, 13, 14, 15})};
 
   expected_header_ = {kObuIaParameterBlock << 3, 17};
   expected_payload_ = {// `parameter_id`.
@@ -893,17 +772,15 @@ TEST_F(MixGainParameterBlockTest, MultipleSubblocksParamDefinitionMode0) {
 
 TEST_F(MixGainParameterBlockTest, NonMinimalLebGeneratorAffectsAllLeb128s) {
   // Initialize a test has several `DecodedUleb128` explicitly in the bitstream.
-  duration_args_ = {
-      .duration = 13,
-      .constant_subblock_duration = 0,
-      .num_subblocks = 2,
-      .subblock_durations = {6, 7},
-  };
+  auto temp_schedule =
+      SubblockSchedule::CreateWithVariableSubblockDuration({6, 7});
+  ASSERT_THAT(temp_schedule, IsOk());
+  schedule_ = *temp_schedule;
   metadata_args_.param_definition_mode =
       ParamDefinition::kModeScheduleInParameterBlock;
 
-  mix_gain_parameter_data_ = {{kAnimateStep, AnimationStepInt16{9}},
-                              {kAnimateStep, AnimationStepInt16{10}}};
+  mix_gain_parameter_data_ = {MixGainParameterData(AnimationStepInt16{9}),
+                              MixGainParameterData(AnimationStepInt16{10})};
 
   // Configure the `LebGenerator`.
   leb_generator_ =
@@ -945,16 +822,15 @@ class DemixingParameterBlockTest : public ParameterBlockObuTestBase,
   }
 
  protected:
-  void CreateParamDefinition() override {
-    param_definition_ = std::make_unique<DemixingParamDefinition>();
+  void CreateParamDefinition(const ParamDefinition::BaseArgs& args) override {
+    param_definition_ = std::make_unique<DemixingParamDefinition>(args);
   }
 
   void InitParameterBlockTypeSpecificFields() override {
     ASSERT_EQ(demixing_info_parameter_data_.size(), obu_->subblocks_.size());
     for (int i = 0; i < demixing_info_parameter_data_.size(); i++) {
-      obu_->subblocks_[i].param_data =
-          std::make_unique<DemixingInfoParameterData>(
-              demixing_info_parameter_data_[i]);
+      obu_->subblocks_[i] = std::make_unique<DemixingInfoParameterData>(
+          demixing_info_parameter_data_[i]);
     }
   }
 
@@ -985,12 +861,10 @@ TEST_F(DemixingParameterBlockTest,
   metadata_args_.param_definition_mode =
       ParamDefinition::kModeScheduleInParameterBlock;
 
-  duration_args_ = {
-      .duration = 4,
-      .constant_subblock_duration = 0,
-      .num_subblocks = 5,
-      .subblock_durations = {6, 7, 8, 9, 10},
-  };
+  auto temp_schedule =
+      SubblockSchedule::CreateWithVariableSubblockDuration({6, 7, 8, 9, 10});
+  ASSERT_THAT(temp_schedule, IsOk());
+  schedule_ = *temp_schedule;
 
   demixing_info_parameter_data_ = {{kDMixPMode1, 0},
                                    {kDMixPMode2, 0},
@@ -1019,9 +893,9 @@ class ReconGainBlockTest : public ParameterBlockObuTestBase,
   ReconGainBlockTest() : ParameterBlockObuTestBase() {}
 
  protected:
-  void CreateParamDefinition() override {
+  void CreateParamDefinition(const ParamDefinition::BaseArgs& args) override {
     auto recon_gain_param_definition =
-        std::make_unique<ReconGainParamDefinition>(kAudioElementId);
+        std::make_unique<ReconGainParamDefinition>(args, kAudioElementId);
 
     // Copy additional recon gain-related data over.
     recon_gain_param_definition->aux_data_.reserve(metadata_args_.num_layers);
@@ -1053,9 +927,8 @@ class ReconGainBlockTest : public ParameterBlockObuTestBase,
       ASSERT_EQ(
           recon_gain_parameter_data_[i].recon_gain_is_present_flags.size(),
           metadata_args_.num_layers);
-      obu_->subblocks_[i].param_data =
-          std::make_unique<ReconGainInfoParameterData>(
-              recon_gain_parameter_data_[i]);
+      obu_->subblocks_[i] = std::make_unique<ReconGainInfoParameterData>(
+          recon_gain_parameter_data_[i]);
     }
   }
 
@@ -1223,8 +1096,9 @@ TEST_F(ReconGainBlockTest, ValidateAndWriteObuFailsWithMoreThanOneSubblock) {
   // In Spec, for recon gain param definition: `num_subblocks` SHALL be set
   // to 1, and `constant_subblock_duration` SHALL be same as `duration`.
   // The following violates these rules.
-  duration_args_ = {
-      .duration = 64, .constant_subblock_duration = 32, .num_subblocks = 2};
+  auto schedule = SubblockSchedule::CreateWithConstantSubblockDuration(64, 32);
+  ASSERT_THAT(schedule, IsOk());
+  schedule_ = *schedule;
   recon_gain_parameter_data_.resize(2);
   auto& recon_gain_elements_0 =
       recon_gain_parameter_data_[0].recon_gain_elements;
@@ -1274,15 +1148,15 @@ class ExtensionParameterBlockTest : public ParameterBlockObuTestBase,
         parameter_block_extensions_({ExtensionParameterData()}) {}
 
  protected:
-  void CreateParamDefinition() override {
+  void CreateParamDefinition(const ParamDefinition::BaseArgs& args) override {
     param_definition_ = std::make_unique<ExtendedParamDefinition>(
-        ParamDefinition::kParameterDefinitionReservedStart);
+        ParamDefinition::kParameterDefinitionReservedStart, args);
   }
 
   void InitParameterBlockTypeSpecificFields() override {
     ASSERT_EQ(parameter_block_extensions_.size(), obu_->subblocks_.size());
     for (int i = 0; i < parameter_block_extensions_.size(); i++) {
-      obu_->subblocks_[i].param_data = std::make_unique<ExtensionParameterData>(
+      obu_->subblocks_[i] = std::make_unique<ExtensionParameterData>(
           parameter_block_extensions_[i]);
     }
   }
@@ -1299,7 +1173,8 @@ TEST_F(ExtensionParameterBlockTest, DefaultOneSubblockParamDefinitionMode0) {
 
 TEST_F(ExtensionParameterBlockTest, MaxParamDefinitionType) {
   param_definition_ = std::make_unique<ExtendedParamDefinition>(
-      ParamDefinition::kParameterDefinitionReservedEnd);
+      ParamDefinition::kParameterDefinitionReservedEnd,
+      ParamDefinition::BaseArgs{});
 
   expected_header_ = {kObuIaParameterBlock << 3, 2};
   expected_payload_ = {3, 0};
@@ -1323,7 +1198,9 @@ TEST_F(ExtensionParameterBlockTest,
 }
 
 TEST_F(ExtensionParameterBlockTest, TwoSubblocksParamDefinitionMode0) {
-  duration_args_ = {.duration = 64, .constant_subblock_duration = 32};
+  auto schedule = SubblockSchedule::CreateWithConstantSubblockDuration(64, 32);
+  ASSERT_THAT(schedule, IsOk());
+  schedule_ = *schedule;
 
   parameter_block_extensions_ = {
       ExtensionParameterData(kFirstParameterDataBytes),
@@ -1347,7 +1224,9 @@ TEST_F(ExtensionParameterBlockTest, TwoSubblocksParamDefinitionMode1) {
   metadata_args_.param_definition_mode =
       ParamDefinition::kModeScheduleInParameterBlock;
 
-  duration_args_ = {.duration = 64, .constant_subblock_duration = 32};
+  auto schedule = SubblockSchedule::CreateWithConstantSubblockDuration(64, 32);
+  ASSERT_THAT(schedule, IsOk());
+  schedule_ = *schedule;
 
   parameter_block_extensions_ = {
       ExtensionParameterData(kFirstParameterDataBytes),
@@ -1398,22 +1277,22 @@ TEST_P(InterpolateMixGainParameter, InterpolateMixGainParameter) {
 INSTANTIATE_TEST_SUITE_P(
     Step, InterpolateMixGainParameter,
     testing::ValuesIn<InterpolateMixGainParameterDataTestCase>({
-        {.mix_gain_parameter_data =
-             {kAnimateStep, AnimationStepInt16{.start_point_value = 0}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationStepInt16{
+             .start_point_value = 0}),
          .start_time = 0,
          .end_time = 100,
          .target_time = 0,
          .expected_target_mix_gain = 0,
          .expected_status = absl::OkStatus()},
-        {.mix_gain_parameter_data =
-             {kAnimateStep, AnimationStepInt16{.start_point_value = 55}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationStepInt16{
+             .start_point_value = 55}),
          .start_time = 0,
          .end_time = 100,
          .target_time = 50,
          .expected_target_mix_gain = 55,
          .expected_status = absl::OkStatus()},
-        {.mix_gain_parameter_data =
-             {kAnimateStep, AnimationStepInt16{.start_point_value = 55}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationStepInt16{
+             .start_point_value = 55}),
          .start_time = 0,
          .end_time = 100,
          .target_time = 100,
@@ -1424,41 +1303,36 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     Linear, InterpolateMixGainParameter,
     testing::ValuesIn<InterpolateMixGainParameterDataTestCase>({
-        {.mix_gain_parameter_data =
-             {kAnimateLinear, AnimationLinearInt16{.start_point_value = 0,
-                                                   .end_point_value = 1000}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationLinearInt16{
+             .start_point_value = 0, .end_point_value = 1000}),
          .start_time = 0,
          .end_time = 100,
          .target_time = 50,
          .expected_target_mix_gain = 500,
          .expected_status = absl::OkStatus()},
-        {.mix_gain_parameter_data =
-             {kAnimateLinear, AnimationLinearInt16{.start_point_value = 0,
-                                                   .end_point_value = 768}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationLinearInt16{
+             .start_point_value = 0, .end_point_value = 768}),
          .start_time = 0,
          .end_time = 240640,
          .target_time = 0,
          .expected_target_mix_gain = 0,
          .expected_status = absl::OkStatus()},
-        {.mix_gain_parameter_data =
-             {kAnimateLinear, AnimationLinearInt16{.start_point_value = 0,
-                                                   .end_point_value = 768}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationLinearInt16{
+             .start_point_value = 0, .end_point_value = 768}),
          .start_time = 0,
          .end_time = 240640,
          .target_time = 1024,
          .expected_target_mix_gain = 3,
          .expected_status = absl::OkStatus()},
-        {.mix_gain_parameter_data =
-             {kAnimateLinear, AnimationLinearInt16{.start_point_value = 0,
-                                                   .end_point_value = 768}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationLinearInt16{
+             .start_point_value = 0, .end_point_value = 768}),
          .start_time = 0,
          .end_time = 240640,
          .target_time = 3076,
          .expected_target_mix_gain = 9,
          .expected_status = absl::OkStatus()},
-        {.mix_gain_parameter_data =
-             {kAnimateLinear, AnimationLinearInt16{.start_point_value = 0,
-                                                   .end_point_value = 768}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationLinearInt16{
+             .start_point_value = 0, .end_point_value = 768}),
          .start_time = 0,
          .end_time = 240640,
          .target_time = 4096,
@@ -1469,12 +1343,11 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     Bezier, InterpolateMixGainParameter,
     testing::ValuesIn<InterpolateMixGainParameterDataTestCase>({
-        {.mix_gain_parameter_data = {kAnimateBezier,
-                                     AnimationBezierInt16{
-                                         .start_point_value = 0,
-                                         .end_point_value = 768,
-                                         .control_point_value = 384,
-                                         .control_point_relative_time = 192}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationBezierInt16{
+             .start_point_value = 0,
+             .end_point_value = 768,
+             .control_point_value = 384,
+             .control_point_relative_time = 192}),
          .start_time = 0,
          .end_time = 100,
          .target_time = 50,
@@ -1487,24 +1360,21 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     BezierAsLinear, InterpolateMixGainParameter,
     testing::ValuesIn<InterpolateMixGainParameterDataTestCase>({
-        {.mix_gain_parameter_data = {kAnimateBezier,
-
-                                     AnimationBezierInt16{
-                                         .start_point_value = 200,
-                                         .end_point_value = 768,
-                                         .control_point_value = 484,
-                                         .control_point_relative_time = 128}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationBezierInt16{
+             .start_point_value = 200,
+             .end_point_value = 768,
+             .control_point_value = 484,
+             .control_point_relative_time = 128}),
          .start_time = 0,
          .end_time = 100,
          .target_time = 50,
          .expected_target_mix_gain = 484,
          .expected_status = absl::OkStatus()},
-        {.mix_gain_parameter_data = {kAnimateBezier,
-                                     AnimationBezierInt16{
-                                         .start_point_value = 200,
-                                         .end_point_value = 768,
-                                         .control_point_value = 484,
-                                         .control_point_relative_time = 128}},
+        {.mix_gain_parameter_data = MixGainParameterData(AnimationBezierInt16{
+             .start_point_value = 200,
+             .end_point_value = 768,
+             .control_point_value = 484,
+             .control_point_relative_time = 128}),
          .start_time = 0,
          .end_time = 100,
          .target_time = 0,

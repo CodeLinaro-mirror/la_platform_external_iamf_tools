@@ -41,10 +41,10 @@
 #include "iamf/obu/mix_gain_parameter_data.h"
 #include "iamf/obu/obu_header.h"
 #include "iamf/obu/param_definitions/mix_gain_param_definition.h"
-#include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/param_definitions/param_definition_variant.h"
 #include "iamf/obu/parameter_block.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/text_format.h"
 
@@ -52,6 +52,7 @@ namespace iamf_tools {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::absl_testing::IsOkAndHolds;
 using ::testing::Not;
 using ::testing::NotNull;
 using CodecConfigsById = DescriptorObus::CodecConfigsById;
@@ -218,7 +219,7 @@ TEST(ParameterBlockGeneratorTest, GenerateTwoDemixingParameterBlocks) {
   int block_index = 0;
   for (const auto& parameter_block : output_parameter_blocks) {
     auto demixing_info_parameter_data = static_cast<DemixingInfoParameterData*>(
-        parameter_block.obu->subblocks_[0].param_data.get());
+        parameter_block.obu->subblocks_[0].get());
     EXPECT_EQ(demixing_info_parameter_data->dmixp_mode,
               expected_dmixp_mode[block_index]);
     EXPECT_EQ(demixing_info_parameter_data->reserved, 0);
@@ -237,7 +238,6 @@ void ConfigureMixGainParameterBlocks(
         subblocks:
         [ {
           mix_gain_parameter_data {
-            animation_type: ANIMATE_STEP
             param_data { step { start_point_value: 0 } }
           }
         }],
@@ -252,7 +252,6 @@ void ConfigureMixGainParameterBlocks(
         subblocks:
         [ {
           mix_gain_parameter_data {
-            animation_type: ANIMATE_STEP
             param_data { step { start_point_value: 0 } }
           }
         }],
@@ -262,16 +261,13 @@ void ConfigureMixGainParameterBlocks(
 }
 
 void AddMixGainParamDefinition(
-    const int16_t default_mix_gain, MixGainParamDefinition& param_definition,
+    const int16_t default_mix_gain,
     absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>&
         param_definition_variants) {
+  MixGainParamDefinition param_definition(
+      MakeScheduleInParameterBlockBaseArgs(kParameterId, kParameterRate));
   param_definition.default_mix_gain_ =
       QFormatOrFloatingPoint::MakeFromQ7_8(default_mix_gain);
-  param_definition.parameter_id_ = kParameterId;
-  param_definition.parameter_rate_ = 48000;
-  param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParameterBlock;
-  param_definition.reserved_ = 0;
   param_definition_variants.emplace(kParameterId, param_definition);
 }
 
@@ -286,12 +282,10 @@ TEST(ParameterBlockGeneratorTest, GenerateMixGainParameterBlocks) {
                              codec_config_obus, audio_elements);
 
   // Add param definition. It would normally be owned by a Mix Presentation OBU.
-  MixGainParamDefinition param_definition;
   const int16_t kDefaultMixGain = -123;
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       param_definition_variants;
-  AddMixGainParamDefinition(kDefaultMixGain, param_definition,
-                            param_definition_variants);
+  AddMixGainParamDefinition(kDefaultMixGain, param_definition_variants);
 
   // Construct and initialize.
   ParameterBlockGenerator generator(kOverrideComputedReconGains,
@@ -327,8 +321,8 @@ TEST(ParameterBlockGeneratorTest, GenerateMixGainParameterBlocks) {
   // Validate `MixGainParameterData` parts.
   for (const auto& parameter_block : output_parameter_blocks) {
     auto mix_gain_parameter_data = static_cast<MixGainParameterData*>(
-        parameter_block.obu->subblocks_[0].param_data.get());
-    EXPECT_EQ(mix_gain_parameter_data->animation_type,
+        parameter_block.obu->subblocks_[0].get());
+    EXPECT_EQ(mix_gain_parameter_data->GetAnimationType(),
               MixGainParameterData::kAnimateStep);
     EXPECT_EQ(std::get<AnimationStepInt16>(mix_gain_parameter_data->param_data)
                   .start_point_value,
@@ -499,7 +493,7 @@ TEST(ParameterBlockGeneratorTest, GenerateReconGainParameterBlocks) {
   for (const auto& parameter_block : output_parameter_blocks) {
     auto recon_gain_info_parameter_data =
         static_cast<ReconGainInfoParameterData*>(
-            parameter_block.obu->subblocks_[0].param_data.get());
+            parameter_block.obu->subblocks_[0].get());
 
     // Expect the first recon gain element to hold no value.
     EXPECT_FALSE(
@@ -534,14 +528,12 @@ TEST(ParameterBlockGeneratorTest,
         [ {
           subblock_duration: 5
           mix_gain_parameter_data {
-            animation_type: ANIMATE_STEP
             param_data { step { start_point_value: 0 } }
           }
         }
           , {
             subblock_duration: 11
             mix_gain_parameter_data {
-              animation_type: ANIMATE_STEP
               param_data { step { start_point_value: 0 } }
             }
           }],
@@ -554,12 +546,10 @@ TEST(ParameterBlockGeneratorTest,
   InitializePrerequisiteObus(IamfInputLayout::kStereo, kOneSubstreamId,
                              codec_config_obus, audio_elements);
   // Add param definition. It would normally be owned by a Mix Presentation OBU.
-  MixGainParamDefinition param_definition;
   const int16_t kDefaultMixGain = -123;
   absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
       param_definition_variants;
-  AddMixGainParamDefinition(kDefaultMixGain, param_definition,
-                            param_definition_variants);
+  AddMixGainParamDefinition(kDefaultMixGain, param_definition_variants);
   // Construct and initialize.
   ParameterBlockGenerator generator(kOverrideComputedReconGains,
                                     param_definition_variants);
@@ -588,8 +578,8 @@ TEST(ParameterBlockGeneratorTest,
   EXPECT_EQ(obu->GetDuration(), 16);
   EXPECT_EQ(obu->GetNumSubblocks(), 2);
   EXPECT_EQ(obu->GetConstantSubblockDuration(), 0);
-  EXPECT_EQ(obu->subblocks_[0].subblock_duration, 5);
-  EXPECT_EQ(obu->subblocks_[1].subblock_duration, 11);
+  EXPECT_THAT(obu->GetSubblockDuration(0), IsOkAndHolds(5));
+  EXPECT_THAT(obu->GetSubblockDuration(1), IsOkAndHolds(11));
 }
 
 TEST(Initialize, FailsWhenThereAreStrayParameterBlocks) {
@@ -614,6 +604,61 @@ TEST(Initialize, FailsWhenThereAreStrayParameterBlocks) {
   for (const auto& metadata : user_metadata.parameter_block_metadata()) {
     EXPECT_THAT(generator.AddMetadata(metadata), Not(IsOk()));
   }
+}
+
+TEST(GenerateMixGainParameterBlocks, IgnoresMismatchedAnimationType) {
+  iamf_tools_cli_proto::ParameterBlockObuMetadata metadata;
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        parameter_id: 100
+        duration: 8
+        constant_subblock_duration: 8
+        subblocks:
+        [ {
+          mix_gain_parameter_data {
+            animation_type: ANIMATE_LINEAR
+            param_data { step { start_point_value: 0 } }
+          }
+        }],
+        start_timestamp: 0
+      )pb",
+      &metadata));
+  // Initialize pre-requisite OBUs.
+  CodecConfigsById codec_config_obus;
+  AudioElementsById audio_elements;
+  InitializePrerequisiteObus(IamfInputLayout::kStereo, kOneSubstreamId,
+                             codec_config_obus, audio_elements);
+  // Add param definition.
+  const int16_t kDefaultMixGain = -123;
+  absl::flat_hash_map<DecodedUleb128, ParamDefinitionVariant>
+      param_definition_variants;
+  AddMixGainParamDefinition(kDefaultMixGain, param_definition_variants);
+  // Construct and initialize.
+  ParameterBlockGenerator generator(kOverrideComputedReconGains,
+                                    param_definition_variants);
+  ASSERT_THAT(generator.Initialize(audio_elements), IsOk());
+  // Add metadata.
+  EXPECT_THAT(generator.AddMetadata(metadata), IsOk());
+  const auto global_timing_module =
+      GlobalTimingModule::Create(audio_elements, param_definition_variants);
+  ASSERT_THAT(global_timing_module, NotNull());
+
+  // Generate.
+  std::list<ParameterBlockWithData> output_parameter_blocks;
+  EXPECT_THAT(
+      generator.GenerateMixGain(*global_timing_module, output_parameter_blocks),
+      IsOk());
+
+  // Verify that it was parsed as step (from param_data) despite the claimed
+  // animation_type being linear.
+  ASSERT_EQ(output_parameter_blocks.size(), 1);
+  const auto& parameter_block = output_parameter_blocks.front();
+  ASSERT_EQ(parameter_block.obu->subblocks_.size(), 1);
+  const auto* mix_gain_parameter_data =
+      static_cast<const MixGainParameterData*>(
+          parameter_block.obu->subblocks_[0].get());
+  EXPECT_EQ(mix_gain_parameter_data->GetAnimationType(),
+            MixGainParameterData::AnimationType::kAnimateStep);
 }
 
 }  // namespace

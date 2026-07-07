@@ -120,6 +120,10 @@ cc_library(
     name = "mix_gain_param_definition",
     srcs = ["mix_gain_param_definition.cc"],
     hdrs = ["mix_gain_param_definition.h"],
+    visibility = [
+        "//iamf:__subpackages__",
+        "//validation/iamf_loudness_comparator/tests:__pkg__",
+    ],
     deps = [
         ":param_definition_base",
         "//iamf/common:q_format_or_floating_point",
@@ -141,10 +145,10 @@ cc_library(
         "param_definition_base.h",
     ],
     deps = [
+        ":subblock_schedule",
         "//iamf/common:read_bit_buffer",
         "//iamf/common:write_bit_buffer",
         "//iamf/common/utils:macros",
-        "//iamf/common/utils:numeric_utils",
         "//iamf/common/utils:validation_utils",
         "//iamf/obu:parameter_data",
         "//iamf/obu:types",
@@ -197,10 +201,32 @@ cc_library(
         "//iamf/common:write_bit_buffer",
         "//iamf/common/utils:macros",
         "//iamf/obu:parameter_data",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_library(
+    name = "subblock_schedule",
+    srcs = ["subblock_schedule.cc"],
+    hdrs = ["subblock_schedule.h"],
+    deps = [
+        "//iamf/common:read_bit_buffer",
+        "//iamf/common:write_bit_buffer",
+        "//iamf/common/utils:macros",
+        "//iamf/common/utils:numeric_utils",
+        "//iamf/common/utils:validation_utils",
+        "//iamf/obu:parameter_data",
+        "//iamf/obu:types",
+        "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/functional:function_ref",
+        "@abseil-cpp//absl/log:absl_check",
+        "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
     ],
 )
 

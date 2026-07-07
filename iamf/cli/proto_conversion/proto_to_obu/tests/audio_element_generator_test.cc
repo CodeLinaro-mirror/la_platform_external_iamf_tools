@@ -34,6 +34,7 @@
 #include "iamf/obu/param_definitions/extended_param_definition.h"
 #include "iamf/obu/param_definitions/param_definition_base.h"
 #include "iamf/obu/param_definitions/recon_gain_param_definition.h"
+#include "iamf/obu/tests/obu_test_utils.h"
 #include "iamf/obu/types.h"
 #include "src/google/protobuf/repeated_ptr_field.h"
 #include "src/google/protobuf/text_format.h"
@@ -85,7 +86,6 @@ void FillFirstOrderAmbisonicsMetadata(
         reserved: 0
         audio_substream_ids: [ 0, 1, 2, 3 ]
         ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
           ambisonics_mono_config {
             output_channel_count: 4
             substream_count: 4
@@ -486,7 +486,6 @@ TEST(Generate, FirstOrderMonoAmbisonicsLargeSubstreamIds) {
         codec_config_id: 200
         audio_substream_ids: [ 1000, 2000, 3000, 4000 ]
         ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
           ambisonics_mono_config {
             output_channel_count: 4
             substream_count: 4
@@ -521,7 +520,6 @@ TEST(Generate, FirstOrderMonoAmbisonicsArbitraryOrder) {
         codec_config_id: 200
         audio_substream_ids: [ 100, 101, 102, 103 ]
         ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
           ambisonics_mono_config {
             output_channel_count: 4
             substream_count: 4
@@ -556,7 +554,6 @@ TEST(Generate, SubstreamWithMultipleAmbisonicsChannelNumbers) {
         codec_config_id: 200
         audio_substream_ids: [ 100, 101, 102 ]
         ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
           ambisonics_mono_config {
             output_channel_count: 4
             substream_count: 3
@@ -589,7 +586,6 @@ TEST(Generate, MixedFirstOrderMonoAmbisonics) {
         codec_config_id: 200
         audio_substream_ids: [ 1000, 2000, 3000 ]
         ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
           ambisonics_mono_config {
             output_channel_count: 4
             substream_count: 3
@@ -626,7 +622,6 @@ TEST(Generate, ThirdOrderMonoAmbisonics) {
         reserved: 0
         codec_config_id: 200
         ambisonics_config {
-          ambisonics_mode: AMBISONICS_MODE_MONO
           ambisonics_mono_config {
             output_channel_count: 16
             substream_count: 16
@@ -815,14 +810,11 @@ TEST(Generate, GeneratesDemixingParameterDefinition) {
       )pb",
       audio_element_metadata.add_audio_element_params()));
   // Configure matching expected values.
-  DemixingParamDefinition expected_demixing_param_definition;
-  expected_demixing_param_definition.parameter_id_ = 998;
-  expected_demixing_param_definition.parameter_rate_ = 48000;
-  expected_demixing_param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  expected_demixing_param_definition.duration_ = 8;
-  expected_demixing_param_definition.constant_subblock_duration_ = 8;
-  expected_demixing_param_definition.reserved_ = 10;
+  auto param_definition_base_args = MakeOneSubblockParamDefinitionBaseArgs(
+      /*parameter_id=*/998, /*parameter_rate=*/48000, /*duration=*/8);
+  param_definition_base_args.reserved = 10;
+  DemixingParamDefinition expected_demixing_param_definition(
+      param_definition_base_args);
   auto& expected_default_demixing_info_parameter_data =
       expected_demixing_param_definition.default_demixing_info_parameter_data_;
   // `DemixingInfoParameterData` in the IAMF spec.
@@ -909,15 +901,11 @@ TEST(Generate, GeneratesReconGainParameterDefinition) {
       )pb",
       audio_element_metadata.add_audio_element_params()));
   // Configure matching expected values.
+  auto param_definition_base_args = MakeOneSubblockParamDefinitionBaseArgs(
+      /*parameter_id=*/998, /*parameter_rate=*/48000, /*duration=*/8);
+  param_definition_base_args.reserved = 10;
   ReconGainParamDefinition expected_recon_gain_param_definition(
-      kAudioElementId);
-  expected_recon_gain_param_definition.parameter_id_ = 998;
-  expected_recon_gain_param_definition.parameter_rate_ = 48000;
-  expected_recon_gain_param_definition.param_definition_mode_ =
-      ParamDefinition::kModeScheduleInParamDefinition;
-  expected_recon_gain_param_definition.duration_ = 8;
-  expected_recon_gain_param_definition.constant_subblock_duration_ = 8;
-  expected_recon_gain_param_definition.reserved_ = 10;
+      param_definition_base_args, kAudioElementId);
 
   CodecConfigsById codec_config_obus;
   // Recon gain requires an associated lossy codec (e.g. Opus or AAC).
@@ -961,12 +949,36 @@ TEST(Generate, IgnoresDeprecatedParamDefinitionSizeField) {
   // The field is deprecated and ignored, the actual number of parameters are
   // set based on the `param_definition_bytes` field.
   ExtendedParamDefinition expected_extended_param_definition(
-      ParamDefinition::kParameterDefinitionReservedEnd);
+      ParamDefinition::kParameterDefinitionReservedEnd,
+      ParamDefinition::BaseArgs{});
   expected_extended_param_definition.param_definition_bytes_ = {
       kParamDefinitionBytes.begin(), kParamDefinitionBytes.end()};
   EXPECT_THAT(
       output_obus.at(kAudioElementId).obu.audio_element_params_,
       ElementsAre(AudioElementParam{expected_extended_param_definition}));
+}
+TEST(Generate, IgnoresIgnoredMismatchedAmbisonicsMode) {
+  AudioElementObuMetadatas audio_element_metadatas;
+  auto& inconsistent_audio_element_metadata = *audio_element_metadatas.Add();
+  FillFirstOrderAmbisonicsMetadata(inconsistent_audio_element_metadata);
+  inconsistent_audio_element_metadata.mutable_ambisonics_config()
+      ->set_ambisonics_mode(iamf_tools_cli_proto::AMBISONICS_MODE_PROJECTION);
+  inconsistent_audio_element_metadata.set_audio_element_id(kAudioElementId);
+  inconsistent_audio_element_metadata.set_codec_config_id(kCodecConfigId);
+  CodecConfigsById codec_config_obus;
+  AddLpcmCodecConfigWithIdAndSampleRate(kCodecConfigId, kSampleRate,
+                                        codec_config_obus);
+  AudioElementGenerator generator(audio_element_metadatas);
+
+  AudioElementsById output_obus;
+  EXPECT_THAT(generator.Generate(codec_config_obus, output_obus), IsOk());
+
+  EXPECT_THAT(output_obus, UnorderedElementsAre(Key(kAudioElementId)));
+  const auto& ambisonics_config =
+      GetConfigForAudioElementIdExpectOk<AmbisonicsConfig>(kAudioElementId,
+                                                           output_obus);
+  EXPECT_EQ(ambisonics_config.GetAmbisonicsMode(),
+            AmbisonicsConfig::kAmbisonicsModeMono);
 }
 
 }  // namespace

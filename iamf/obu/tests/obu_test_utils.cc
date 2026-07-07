@@ -14,10 +14,15 @@
 
 #include <cstdint>
 #include <numeric>
+#include <optional>
 #include <vector>
 
 #include "absl/log/absl_check.h"
+#include "absl/types/span.h"
 #include "iamf/obu/ambisonics_config.h"
+#include "iamf/obu/param_definitions/param_definition_base.h"
+#include "iamf/obu/param_definitions/subblock_schedule.h"
+#include "iamf/obu/types.h"
 
 namespace iamf_tools {
 
@@ -33,6 +38,48 @@ AmbisonicsConfig MakeFullOrderAmbisonicsMonoConfig(int order) {
 
   return AmbisonicsConfig{.ambisonics_config = *AmbisonicsMonoConfig::Create(
                               channel_count, channel_mapping)};
+}
+
+ParamDefinition::BaseArgs MakeScheduleInParameterBlockBaseArgs(
+    DecodedUleb128 parameter_id, DecodedUleb128 parameter_rate) {
+  return ParamDefinition::BaseArgs{
+      .parameter_id = parameter_id,
+      .parameter_rate = parameter_rate,
+      .schedule = std::nullopt,
+  };
+}
+
+ParamDefinition::BaseArgs MakeOneSubblockParamDefinitionBaseArgs(
+    DecodedUleb128 parameter_id, DecodedUleb128 parameter_rate,
+    DecodedUleb128 duration) {
+  return MakeConstantSubblocksParamDefinitionBaseArgs(
+      parameter_id, parameter_rate, duration, duration);
+}
+
+ParamDefinition::BaseArgs MakeConstantSubblocksParamDefinitionBaseArgs(
+    DecodedUleb128 parameter_id, DecodedUleb128 parameter_rate,
+    DecodedUleb128 duration, DecodedUleb128 constant_subblock_duration) {
+  auto schedule = SubblockSchedule::CreateWithConstantSubblockDuration(
+      duration, constant_subblock_duration);
+  ABSL_CHECK_OK(schedule);
+  return ParamDefinition::BaseArgs{
+      .parameter_id = parameter_id,
+      .parameter_rate = parameter_rate,
+      .schedule = *schedule,
+  };
+}
+
+ParamDefinition::BaseArgs MakeVariableSubblocksParamDefinitionBaseArgs(
+    DecodedUleb128 parameter_id, DecodedUleb128 parameter_rate,
+    absl::Span<const DecodedUleb128> subblock_durations) {
+  auto schedule =
+      SubblockSchedule::CreateWithVariableSubblockDuration(subblock_durations);
+  ABSL_CHECK_OK(schedule);
+  return ParamDefinition::BaseArgs{
+      .parameter_id = parameter_id,
+      .parameter_rate = parameter_rate,
+      .schedule = *schedule,
+  };
 }
 
 }  // namespace iamf_tools

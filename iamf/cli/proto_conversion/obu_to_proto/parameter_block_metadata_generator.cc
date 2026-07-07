@@ -11,6 +11,7 @@
  */
 #include "iamf/cli/proto_conversion/obu_to_proto/parameter_block_metadata_generator.h"
 
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -19,12 +20,11 @@
 #include "iamf/cli/proto/parameter_data.pb.h"
 #include "iamf/cli/proto_conversion/proto_utils.h"
 #include "iamf/common/utils/macros.h"
-#include "iamf/common/utils/validation_utils.h"
 #include "iamf/obu/demixing_info_parameter_data.h"
 #include "iamf/obu/extension_parameter_data.h"
 #include "iamf/obu/mix_gain_parameter_data.h"
 #include "iamf/obu/param_definitions/param_definition_base.h"
-#include "iamf/obu/parameter_block.h"
+#include "iamf/obu/parameter_data.h"
 #include "iamf/obu/recon_gain_info_parameter_data.h"
 #include "iamf/obu/types.h"
 
@@ -36,14 +36,8 @@ using ParameterSubblockMetadata = iamf_tools_cli_proto::ParameterSubblock;
 
 // Returns a proto representation of the input `AnimationStepInt16`.
 absl::StatusOr<iamf_tools_cli_proto::MixGainParameterData>
-AnimatedParameterDataInt16ToMetadata(
-    MixGainParameterData::AnimationType animation_type,
-    const AnimationStepInt16& step) {
-  RETURN_IF_NOT_OK(ValidateEqual(
-      animation_type, MixGainParameterData::AnimationType::kAnimateStep,
-      "Expected a step. Got animation_type= "));
+AnimatedParameterDataInt16ToMetadata(const AnimationStepInt16& step) {
   iamf_tools_cli_proto::MixGainParameterData result;
-  result.set_animation_type(iamf_tools_cli_proto::ANIMATE_STEP);
 
   result.mutable_param_data()->mutable_step()->set_start_point_value(
       step.start_point_value);
@@ -52,14 +46,8 @@ AnimatedParameterDataInt16ToMetadata(
 
 // Returns a proto representation of the input `AnimationLinearInt16`.
 absl::StatusOr<iamf_tools_cli_proto::MixGainParameterData>
-AnimatedParameterDataInt16ToMetadata(
-    MixGainParameterData::AnimationType animation_type,
-    const AnimationLinearInt16& linear) {
-  RETURN_IF_NOT_OK(ValidateEqual(
-      animation_type, MixGainParameterData::AnimationType::kAnimateLinear,
-      "Expected a linear. Got animation_type= "));
+AnimatedParameterDataInt16ToMetadata(const AnimationLinearInt16& linear) {
   iamf_tools_cli_proto::MixGainParameterData result;
-  result.set_animation_type(iamf_tools_cli_proto::ANIMATE_LINEAR);
 
   result.mutable_param_data()->mutable_linear()->set_start_point_value(
       linear.start_point_value);
@@ -70,14 +58,8 @@ AnimatedParameterDataInt16ToMetadata(
 
 // Returns a proto representation of the input `AnimationBezierInt16`.
 absl::StatusOr<iamf_tools_cli_proto::MixGainParameterData>
-AnimatedParameterDataInt16ToMetadata(
-    MixGainParameterData::AnimationType animation_type,
-    const AnimationBezierInt16& bezier) {
-  RETURN_IF_NOT_OK(ValidateEqual(
-      animation_type, MixGainParameterData::AnimationType::kAnimateBezier,
-      "Expected a bezier. Got animation_type= "));
+AnimatedParameterDataInt16ToMetadata(const AnimationBezierInt16& bezier) {
   iamf_tools_cli_proto::MixGainParameterData result;
-  result.set_animation_type(iamf_tools_cli_proto::ANIMATE_BEZIER);
 
   result.mutable_param_data()->mutable_bezier()->set_start_point_value(
       bezier.start_point_value);
@@ -97,9 +79,8 @@ absl::StatusOr<ParameterSubblockMetadata> ParamDataToMetadata(
   ParameterSubblockMetadata result;
 
   auto mix_gain_parameter_data_metadata = std::visit(
-      [=](const auto& param_data) {
-        return AnimatedParameterDataInt16ToMetadata(
-            mix_gain_parameter_data.animation_type, param_data);
+      [](const auto& param_data) {
+        return AnimatedParameterDataInt16ToMetadata(param_data);
       },
       mix_gain_parameter_data.param_data);
   if (!mix_gain_parameter_data_metadata.ok()) {
@@ -170,37 +151,33 @@ absl::StatusOr<ParameterSubblockMetadata> ParamDataToMetadata(
 absl::StatusOr<ParameterSubblockMetadata>
 ParameterBlockMetadataGenerator::GenerateParameterSubblockMetadata(
     ParamDefinition::ParameterDefinitionType param_definition_type,
-    const ParameterSubblock& parameter_subblock) {
+    std::optional<DecodedUleb128> subblock_duration,
+    const ParameterData& parameter_data) {
   absl::StatusOr<ParameterSubblockMetadata> metadata_subblock;
   switch (param_definition_type) {
     using enum ParamDefinition::ParameterDefinitionType;
     case kParameterDefinitionMixGain:
-      metadata_subblock =
-          ParamDataToMetadata(*static_cast<MixGainParameterData*>(
-              parameter_subblock.param_data.get()));
+      metadata_subblock = ParamDataToMetadata(
+          *static_cast<const MixGainParameterData*>(&parameter_data));
       break;
     case kParameterDefinitionDemixing:
-      metadata_subblock =
-          ParamDataToMetadata(*static_cast<DemixingInfoParameterData*>(
-              parameter_subblock.param_data.get()));
+      metadata_subblock = ParamDataToMetadata(
+          *static_cast<const DemixingInfoParameterData*>(&parameter_data));
       break;
     case kParameterDefinitionReconGain:
-      metadata_subblock =
-          ParamDataToMetadata(*static_cast<ReconGainInfoParameterData*>(
-              parameter_subblock.param_data.get()));
+      metadata_subblock = ParamDataToMetadata(
+          *static_cast<const ReconGainInfoParameterData*>(&parameter_data));
       break;
     default:
-      metadata_subblock =
-          ParamDataToMetadata(*static_cast<ExtensionParameterData*>(
-              parameter_subblock.param_data.get()));
+      metadata_subblock = ParamDataToMetadata(
+          *static_cast<const ExtensionParameterData*>(&parameter_data));
       break;
   }
   if (!metadata_subblock.ok()) {
     return metadata_subblock.status();
   }
-  if (parameter_subblock.subblock_duration.has_value()) {
-    metadata_subblock->set_subblock_duration(
-        *parameter_subblock.subblock_duration);
+  if (subblock_duration.has_value()) {
+    metadata_subblock->set_subblock_duration(*subblock_duration);
   }
   return metadata_subblock;
 }
